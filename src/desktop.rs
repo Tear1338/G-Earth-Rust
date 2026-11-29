@@ -849,9 +849,9 @@ fn render_log_row(
         "#{:06}  {} {}  {}{}",
         message.index,
         if message.direction == Direction::ToServer {
-            "→"
+            "->"
         } else {
-            "←"
+            "<-"
         },
         if message.direction == Direction::ToServer {
             options.outgoing_label
@@ -4559,7 +4559,7 @@ impl Desktop {
                     ));
                     ui.small(
                         egui::RichText::new(format!(
-                            "(← {rate_in:.1} · → {rate_out:.1} | Total: ← {} · → {})",
+                            "(In {rate_in:.1} · Out {rate_out:.1} | Total: In {} · Out {})",
                             self.logger_stats.total_in, self.logger_stats.total_out
                         ))
                         .color(palette.text_muted),
@@ -4575,18 +4575,27 @@ impl Desktop {
                         );
                         for (dir, hdr, count) in &top {
                             let (names, _) = log_packet_metadata(&self.packet_info, *dir, *hdr);
-                            let arrow = if *dir == Direction::ToServer {
-                                "→"
+                            let (dir_icon, icon_color) = if *dir == Direction::ToServer {
+                                (
+                                    VectorIcon::ArrowRight,
+                                    egui::Color32::from_rgb(0x4a, 0x90, 0xe2),
+                                )
                             } else {
-                                "←"
+                                (
+                                    VectorIcon::ArrowLeft,
+                                    egui::Color32::from_rgb(0xe0, 0x56, 0x56),
+                                )
                             };
                             let chip = if names.is_empty() {
-                                format!("{arrow} #{hdr} ({count})")
+                                format!("#{hdr} ({count})")
                             } else {
                                 let short = names.split("][").next().unwrap_or(&names);
-                                format!("{arrow} {short} #{hdr} ({count})")
+                                format!("{short} #{hdr} ({count})")
                             };
-                            let resp = ui.small_button(&chip).on_hover_text(format!(
+                            let resp = vector_text_button(
+                                ui, dir_icon, icon_color, &chip, None, None, true,
+                            )
+                            .on_hover_text(format!(
                                 "{} · {}",
                                 self.i18n.text("rust.logger.filter"),
                                 self.i18n.text("rust.logger.hide_header")
@@ -4792,12 +4801,15 @@ impl Desktop {
                                     friendly_row_h - 8.0,
                                 ));
                                 ui.horizontal(|ui| {
-                                    let dir_badge = if m.direction == Direction::ToServer {
-                                        format!("→ {outgoing_label}")
-                                    } else {
-                                        format!("← {incoming_label}")
-                                    };
-                                    logger_ui::badge_pill(ui, &dir_badge, badge_bg, badge_fg);
+                                    let (dir_icon, dir_label) =
+                                        if m.direction == Direction::ToServer {
+                                            (VectorIcon::ArrowRight, outgoing_label.as_str())
+                                        } else {
+                                            (VectorIcon::ArrowLeft, incoming_label.as_str())
+                                        };
+                                    logger_ui::badge_pill_with_icon(
+                                        ui, dir_icon, dir_label, badge_bg, badge_fg,
+                                    );
                                     ui.add(
                                         egui::Label::new(
                                             egui::RichText::new(&title).strong().size(12.5),
@@ -5990,7 +6002,7 @@ impl Desktop {
                                         .map(|b| format!("{b:02X}"))
                                         .unwrap_or_else(|| "--".into());
                                     let text = if chunk.changed {
-                                        format!("{:02X}:{l_hex}→{r_hex}", chunk.offset)
+                                        format!("{:02X}:{l_hex}->{r_hex}", chunk.offset)
                                     } else {
                                         l_hex
                                     };
@@ -6683,19 +6695,32 @@ impl Desktop {
                                     for (idx, fav) in self.injection_favorites.iter().enumerate() {
                                         ui.horizontal(|ui| {
                                             ui.spacing_mut().item_spacing.x = 3.0;
-                                            let dir_tag = if fav.direction == Direction::ToServer {
-                                                "→"
-                                            } else {
-                                                "←"
-                                            };
+                                            let (dir_icon, dir_color) =
+                                                if fav.direction == Direction::ToServer {
+                                                    (
+                                                        VectorIcon::ArrowRight,
+                                                        egui::Color32::from_rgb(0x4a, 0x90, 0xe2),
+                                                    )
+                                                } else {
+                                                    (
+                                                        VectorIcon::ArrowLeft,
+                                                        egui::Color32::from_rgb(0xe0, 0x56, 0x56),
+                                                    )
+                                                };
+                                            let (icon_rect, _) = ui.allocate_exact_size(
+                                                egui::vec2(10.0, 10.0),
+                                                egui::Sense::hover(),
+                                            );
+                                            theme_ui::draw_vector_icon(
+                                                ui.painter(),
+                                                icon_rect,
+                                                dir_icon,
+                                                dir_color,
+                                            );
                                             let resp = ui
                                                 .add(
                                                     egui::Label::new(
-                                                        egui::RichText::new(format!(
-                                                            "{dir_tag} {}",
-                                                            fav.name
-                                                        ))
-                                                        .small(),
+                                                        egui::RichText::new(&fav.name).small(),
                                                     )
                                                     .truncate()
                                                     .sense(egui::Sense::click()),

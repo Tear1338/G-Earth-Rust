@@ -666,7 +666,7 @@ pub fn format_clock_time(timestamp_ms: u64) -> String {
     format!("{hours:02}:{mins:02}:{secs:02}.{ms:03}")
 }
 
-/// Draw a compact rounded badge pill (e.g. `→ OUT`, `← IN`, `ID 1234`).
+/// Draw a compact rounded badge pill (e.g. `ID 1234`, `Blocked`).
 pub fn badge_pill(ui: &mut egui::Ui, text: &str, bg: egui::Color32, fg: egui::Color32) {
     egui::Frame::none()
         .fill(bg)
@@ -674,6 +674,29 @@ pub fn badge_pill(ui: &mut egui::Ui, text: &str, bg: egui::Color32, fg: egui::Co
         .inner_margin(egui::Margin::symmetric(5.0, 1.0))
         .show(ui, |ui| {
             ui.label(egui::RichText::new(text).color(fg).strong().size(11.0));
+        });
+}
+
+/// Draw a compact rounded badge pill with a crisp vector icon (never relies on missing Unicode glyphs).
+pub fn badge_pill_with_icon(
+    ui: &mut egui::Ui,
+    icon: crate::theme_ui::VectorIcon,
+    text: &str,
+    bg: egui::Color32,
+    fg: egui::Color32,
+) {
+    egui::Frame::none()
+        .fill(bg)
+        .rounding(egui::Rounding::same(3.0))
+        .inner_margin(egui::Margin::symmetric(5.0, 1.0))
+        .show(ui, |ui| {
+            ui.horizontal(|ui| {
+                ui.spacing_mut().item_spacing.x = 3.0;
+                let (rect, _) =
+                    ui.allocate_exact_size(egui::vec2(10.0, 10.0), egui::Sense::hover());
+                crate::theme_ui::draw_vector_icon(ui.painter(), rect, icon, fg);
+                ui.label(egui::RichText::new(text).color(fg).strong().size(11.0));
+            });
         });
 }
 
