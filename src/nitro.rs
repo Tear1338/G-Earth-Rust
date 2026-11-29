@@ -182,6 +182,7 @@ impl Hotels {
 pub enum Decoded {
     PacketBytes(Vec<u8>),
     Bypass(Vec<u8>),
+    Drop,
 }
 pub enum Modifier {
     Plain,
@@ -190,6 +191,7 @@ pub enum Modifier {
     Hartico(crate::nitro_assets::Hartico),
     HabboCity(Box<crate::nitro_city::HabboCity>),
     HabboCityPending,
+    ClassicJs(Box<crate::classic_js::ClassicJsCrypto>),
 }
 impl Modifier {
     pub fn new(kind: &HotelKind) -> io::Result<Self> {
@@ -214,6 +216,7 @@ impl Modifier {
             Self::HabboSk(codec) => codec.decode(direction, &mut bytes)?,
             Self::Hartico(codec) => codec.decode(direction, &mut bytes)?,
             Self::HabboCity(codec) => codec.decode(direction, &mut bytes)?,
+            Self::ClassicJs(codec) => return codec.decode(direction, bytes),
         }
         Ok(Decoded::PacketBytes(bytes))
     }
@@ -222,6 +225,7 @@ impl Modifier {
             Self::HabboSk(codec) => codec.encode(direction, &mut bytes)?,
             Self::Hartico(codec) => codec.encode(direction, &mut bytes)?,
             Self::HabboCity(codec) => codec.encode(direction, &mut bytes)?,
+            Self::ClassicJs(codec) => return codec.encode(direction, bytes),
             _ => {}
         }
         Ok(bytes)

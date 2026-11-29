@@ -14,12 +14,21 @@ pub enum DoctorMode {
     Unity,
     Nitro,
     City,
+    ClassicJs,
 }
 
 impl DoctorMode {
-    pub fn from_flags(origins: bool, nitro: bool, unity: bool, city: bool) -> Self {
+    pub fn from_flags(
+        origins: bool,
+        nitro: bool,
+        unity: bool,
+        city: bool,
+        classic_js: bool,
+    ) -> Self {
         if nitro && unity {
             Self::Unity
+        } else if nitro && classic_js {
+            Self::ClassicJs
         } else if nitro && city {
             Self::City
         } else if nitro {
@@ -32,7 +41,10 @@ impl DoctorMode {
     }
 
     pub fn is_browser(self) -> bool {
-        matches!(self, Self::Unity | Self::Nitro | Self::City)
+        matches!(
+            self,
+            Self::Unity | Self::Nitro | Self::City | Self::ClassicJs
+        )
     }
 }
 
@@ -164,6 +176,7 @@ impl DoctorMode {
             Self::Unity => "unity",
             Self::Nitro => "nitro",
             Self::City => "city",
+            Self::ClassicJs => "classic_js",
         }
     }
 
@@ -174,6 +187,7 @@ impl DoctorMode {
             "unity" => Some(Self::Unity),
             "nitro" => Some(Self::Nitro),
             "city" | "habbocity" => Some(Self::City),
+            "classic_js" | "classic-js" | "html5" => Some(Self::ClassicJs),
             _ => None,
         }
     }
@@ -181,6 +195,19 @@ impl DoctorMode {
 
 pub fn builtin_profiles() -> Vec<ConnectionProfile> {
     vec![
+        ConnectionProfile {
+            name: "Habbo Classic HTML5 (habbo.fi)".into(),
+            mode: DoctorMode::ClassicJs,
+            host: "habbo.fi".into(),
+            port: "30001".into(),
+            listen: "127.0.0.1:9090".into(),
+            auto_detect: false,
+            system_proxy: true,
+            system_proxy_pac: true,
+            nitro_urls: String::new(),
+            allow_city_helper: false,
+            city_key_path: String::new(),
+        },
         ConnectionProfile {
             name: "HabboCity (PAC)".into(),
             mode: DoctorMode::City,
@@ -504,6 +531,8 @@ pub fn run_diagnostics(req: DoctorRequest) -> DoctorReport {
         } else {
             let scope = if req.mode == DoctorMode::City {
                 "*.habbocity.fr"
+            } else if req.mode == DoctorMode::ClassicJs {
+                "Habbo Classic HTML5"
             } else {
                 "Nitro"
             };

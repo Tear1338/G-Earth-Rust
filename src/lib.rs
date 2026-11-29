@@ -2,6 +2,8 @@
 #![forbid(unsafe_code)]
 pub mod admin_service;
 pub mod attachment;
+#[cfg(feature = "web")]
+pub mod classic_js;
 pub mod connection;
 pub mod crypto;
 pub mod encoding;

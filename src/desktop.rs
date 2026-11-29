@@ -248,6 +248,7 @@ enum CliClientMode {
     Unity,
     Nitro,
     City,
+    ClassicJs,
 }
 
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
@@ -266,6 +267,7 @@ fn parse_cli_client_mode(raw: &str) -> Option<CliClientMode> {
         "unity" => Some(CliClientMode::Unity),
         "nitro" => Some(CliClientMode::Nitro),
         "city" | "habbocity" => Some(CliClientMode::City),
+        "html5" | "classic-js" | "classic_js" => Some(CliClientMode::ClassicJs),
         _ => None,
     }
 }
@@ -537,6 +539,7 @@ struct Desktop {
     nitro: bool,
     unity: bool,
     city: bool,
+    classic_js: bool,
     system_proxy: bool,
     system_proxy_pac: bool,
     proxy_guard: Option<gearth_platform::SystemProxyGuard>,
@@ -1307,6 +1310,7 @@ impl Default for Desktop {
             nitro: false,
             unity: false,
             city: false,
+            classic_js: false,
             system_proxy: cfg!(windows),
             system_proxy_pac: cfg!(windows),
             proxy_guard: None,
@@ -1832,6 +1836,7 @@ impl Desktop {
                         // via 7705 -> 7702) and when targeted PAC is active (PAC only touches game
                         // hosts and leaves all other browser tabs/apps direct).
                         let keep_proxy = self.city
+                            || self.classic_js
                             || self
                                 .proxy_guard
                                 .as_ref()
@@ -1892,6 +1897,8 @@ impl Desktop {
                                         if self.system_proxy_pac {
                                             let label = if self.city {
                                                 "*.habbocity.fr".to_owned()
+                                            } else if self.classic_js {
+                                                "Habbo Classic HTML5".to_owned()
                                             } else {
                                                 format!("Nitro ({})", proxy.address)
                                             };
@@ -2223,8 +2230,10 @@ impl Desktop {
                                 let is_flash = !self.origins && !self.nitro;
                                 let is_origins = self.origins && !self.nitro;
                                 let is_unity = self.nitro && self.unity;
-                                let is_nitro = self.nitro && !self.unity && !self.city;
+                                let is_nitro =
+                                    self.nitro && !self.unity && !self.city && !self.classic_js;
                                 let is_city = self.nitro && !self.unity && self.city;
+                                let is_classic_js = self.nitro && !self.unity && self.classic_js;
                                 let mut switched = false;
                                 if ui
                                     .radio(is_flash, self.i18n.text("tab.connection.client.flash"))
@@ -2234,13 +2243,34 @@ impl Desktop {
                                     self.nitro = false;
                                     self.unity = false;
                                     self.city = false;
+                                    self.classic_js = false;
                                     self.connection_port = "30000".into();
                                     if gearth_rust::attachment::ORIGINS_HOTELS
                                         .contains(&self.attachment_host.as_str())
                                         || self.attachment_host == "habbocity.fr"
+                                        || self.attachment_host == "habbo.fi"
                                     {
                                         self.attachment_host = "game-fr.habbo.com".into();
                                     }
+                                    switched = true;
+                                }
+                                if ui
+                                    .radio(
+                                        is_classic_js,
+                                        self.i18n.text("rust.connection.client.classic_js"),
+                                    )
+                                    .on_hover_text(
+                                        "Habbo Classic HTML5 (https://www.habbo.fi/hotel)",
+                                    )
+                                    .clicked()
+                                {
+                                    self.origins = false;
+                                    self.nitro = true;
+                                    self.unity = false;
+                                    self.city = false;
+                                    self.classic_js = true;
+                                    self.attachment_host = "habbo.fi".into();
+                                    let _ = self.prepare_certificate();
                                     switched = true;
                                 }
                                 if ui
@@ -2254,10 +2284,12 @@ impl Desktop {
                                     self.nitro = false;
                                     self.unity = false;
                                     self.city = false;
+                                    self.classic_js = false;
                                     self.connection_port = "40001".into();
                                     if gearth_rust::attachment::FLASH_HOTELS
                                         .contains(&self.attachment_host.as_str())
                                         || self.attachment_host == "habbocity.fr"
+                                        || self.attachment_host == "habbo.fi"
                                     {
                                         self.attachment_host = "game-od.habbo.com".into();
                                     }
@@ -2271,6 +2303,7 @@ impl Desktop {
                                     self.nitro = true;
                                     self.unity = true;
                                     self.city = false;
+                                    self.classic_js = false;
                                     switched = true;
                                 }
                                 if ui
@@ -2281,6 +2314,7 @@ impl Desktop {
                                     self.nitro = true;
                                     self.unity = false;
                                     self.city = false;
+                                    self.classic_js = false;
                                     switched = true;
                                 }
                                 if ui
@@ -2292,6 +2326,7 @@ impl Desktop {
                                     self.nitro = true;
                                     self.unity = false;
                                     self.city = true;
+                                    self.classic_js = false;
                                     self.attachment_host = "habbocity.fr".into();
                                     self.allow_city_helper = true;
                                     let _ = self.prepare_certificate();
@@ -2803,7 +2838,13 @@ impl Desktop {
         self.start_doctor_check();
     }
     fn start_doctor_check(&mut self) {
-        let mode = doctor::DoctorMode::from_flags(self.origins, self.nitro, self.unity, self.city);
+        let mode = doctor::DoctorMode::from_flags(
+            self.origins,
+            self.nitro,
+            self.unity,
+            self.city,
+            self.classic_js,
+        );
         let req = doctor::DoctorRequest {
             mode,
             active: self.relay.is_some() || self.attachment_pending.is_some(),
@@ -2955,8 +2996,13 @@ impl Desktop {
         idle: bool,
         palette: theme_ui::ThemePalette,
     ) {
-        let current_mode =
-            doctor::DoctorMode::from_flags(self.origins, self.nitro, self.unity, self.city);
+        let current_mode = doctor::DoctorMode::from_flags(
+            self.origins,
+            self.nitro,
+            self.unity,
+            self.city,
+            self.classic_js,
+        );
         if self.doctor_task.is_none()
             && self
                 .doctor_report
@@ -3139,6 +3185,7 @@ impl Desktop {
         self.nitro = profile.mode.is_browser();
         self.unity = profile.mode == doctor::DoctorMode::Unity;
         self.city = profile.mode == doctor::DoctorMode::City;
+        self.classic_js = profile.mode == doctor::DoctorMode::ClassicJs;
         if !profile.host.is_empty() {
             self.attachment_host = profile.host.clone();
         }
@@ -3155,7 +3202,7 @@ impl Desktop {
         self.allow_city_helper = profile.allow_city_helper;
         self.city_key_path = profile.city_key_path.clone();
         self.active_profile_name = profile.name.clone();
-        if self.city {
+        if self.city || self.classic_js {
             let _ = self.prepare_certificate();
         }
         self.update_rules();
@@ -3265,8 +3312,13 @@ impl Desktop {
             self.apply_connection_profile(&profile);
         }
         if let Some(name) = save_profile_name {
-            let mode =
-                doctor::DoctorMode::from_flags(self.origins, self.nitro, self.unity, self.city);
+            let mode = doctor::DoctorMode::from_flags(
+                self.origins,
+                self.nitro,
+                self.unity,
+                self.city,
+                self.classic_js,
+            );
             let profile = doctor::ConnectionProfile {
                 name: name.clone(),
                 mode,
@@ -3412,8 +3464,13 @@ impl Desktop {
             &self.socks_password,
         )?;
         self.prepare_certificate()?;
-        self.hotel_version = NITRO_REVISION.into();
-        self.client_identifier = "HTML5".into();
+        if self.classic_js {
+            self.hotel_version.clear();
+            self.client_identifier = "FLASH32".into();
+        } else {
+            self.hotel_version = NITRO_REVISION.into();
+            self.client_identifier = "HTML5".into();
+        }
         self.load_packet_database()?;
         if self.system_proxy
             && !gearth_platform::certificate_trusted(&self.public_certificate.as_ref().unwrap().1)?
@@ -3447,6 +3504,7 @@ impl Desktop {
             .map(str::to_owned)
             .collect();
         options.city_mode = self.city;
+        options.classic_js_mode = self.classic_js;
         if self.city {
             for default_url in [
                 "wss://habblet.habbocity.fr/*",
@@ -3459,13 +3517,19 @@ impl Desktop {
             }
         }
         options.allow_city_helper = self.allow_city_helper;
-        options.pac_hosts = gearth_rust::web_proxy::pac_hosts_for_options(
-            self.city,
-            &options.hotels,
-            &options.websocket_urls,
-        );
+        options.pac_hosts = if self.classic_js {
+            gearth_rust::classic_js::classic_js_pac_hosts()
+        } else {
+            gearth_rust::web_proxy::pac_hosts_for_options(
+                self.city,
+                &options.hotels,
+                &options.websocket_urls,
+            )
+        };
         let pac_label = if self.city {
             "*.habbocity.fr".to_owned()
+        } else if self.classic_js {
+            "Habbo Classic HTML5".to_owned()
         } else if options.pac_hosts.len() == 1 {
             format!("*.{}", options.pac_hosts[0])
         } else {
@@ -3495,6 +3559,11 @@ impl Desktop {
         self.status = if self.city {
             format!(
                 "City proxy listening on {}; open or reload (Ctrl+F5) https://habbocity.fr/hotel",
+                proxy.address
+            )
+        } else if self.classic_js {
+            format!(
+                "Classic HTML5 proxy listening on {}; open or reload (Ctrl+F5) https://www.habbo.fi/hotel",
                 proxy.address
             )
         } else {
@@ -3534,6 +3603,8 @@ impl Desktop {
     fn nitro_connection(&mut self, ui: &mut egui::Ui) {
         ui.label(self.i18n.text(if self.unity {
             "rust.browser.unity_connection"
+        } else if self.classic_js {
+            "rust.browser.classic_js_connection"
         } else if self.city {
             "rust.browser.city_connection"
         } else {
@@ -3543,6 +3614,11 @@ impl Desktop {
             ui.hyperlink_to(
                 self.i18n.text("rust.browser.open_habbocity"),
                 "https://habbocity.fr/hotel",
+            );
+        } else if self.classic_js {
+            ui.hyperlink_to(
+                self.i18n.text("rust.browser.open_habbo_fi"),
+                "https://www.habbo.fi/hotel",
             );
         }
         ui.horizontal(|ui| {
@@ -3653,6 +3729,14 @@ impl Desktop {
             );
             ui.label(self.i18n.text("rust.browser.unity_hint"));
             self.browser_socks_options(ui, "unity-socks-options");
+            ui.label(self.i18n.text("rust.browser.manual_proxy_hint"));
+        } else if self.classic_js {
+            ui.label(self.i18n.text("rust.connection.packet_identifiers"));
+            ui.add_enabled(
+                self.relay.is_none(),
+                egui::TextEdit::singleline(&mut self.packet_database),
+            );
+            self.browser_socks_options(ui, "classic-js-socks-options");
             ui.label(self.i18n.text("rust.browser.manual_proxy_hint"));
         } else {
             egui::CollapsingHeader::new(self.i18n.text("rust.browser.nitro_options")).show(
@@ -9384,6 +9468,7 @@ impl Desktop {
                     self.nitro = false;
                     self.unity = false;
                     self.city = false;
+                    self.classic_js = false;
                     self.connection_port = "30000".into();
                 }
                 CliClientMode::Origins => {
@@ -9391,6 +9476,7 @@ impl Desktop {
                     self.nitro = false;
                     self.unity = false;
                     self.city = false;
+                    self.classic_js = false;
                     self.connection_port = "40001".into();
                 }
                 CliClientMode::Unity => {
@@ -9398,20 +9484,31 @@ impl Desktop {
                     self.nitro = true;
                     self.unity = true;
                     self.city = false;
+                    self.classic_js = false;
                 }
                 CliClientMode::Nitro => {
                     self.origins = false;
                     self.nitro = true;
                     self.unity = false;
                     self.city = false;
+                    self.classic_js = false;
                 }
                 CliClientMode::City => {
                     self.origins = false;
                     self.nitro = true;
                     self.unity = false;
                     self.city = true;
+                    self.classic_js = false;
                     self.attachment_host = "habbocity.fr".into();
                     self.allow_city_helper = true;
+                }
+                CliClientMode::ClassicJs => {
+                    self.origins = false;
+                    self.nitro = true;
+                    self.unity = false;
+                    self.city = false;
+                    self.classic_js = true;
+                    self.attachment_host = "habbo.fi".into();
                 }
             }
             self.launch_args_auto_connect = true;
@@ -10026,6 +10123,12 @@ impl Desktop {
             .copied()
             .unwrap_or(false);
         self.city = self.settings.booleans.get("city").copied().unwrap_or(false);
+        self.classic_js = self
+            .settings
+            .booleans
+            .get("classic_js")
+            .copied()
+            .unwrap_or(false);
         self.system_proxy = self
             .settings
             .booleans
@@ -10046,7 +10149,11 @@ impl Desktop {
             .unwrap_or(false);
         self.nitro_urls = self.settings.get("nitro_urls").to_owned();
         self.city_key_path = self.settings.get("city_key_path").to_owned();
-        if self.city {
+        if self.classic_js {
+            self.nitro = true;
+            self.unity = false;
+            self.city = false;
+        } else if self.city {
             self.nitro = true;
             self.unity = false;
             self.allow_city_helper = true;
@@ -10112,6 +10219,7 @@ impl Desktop {
         self.nitro.hash(&mut h);
         self.unity.hash(&mut h);
         self.city.hash(&mut h);
+        self.classic_js.hash(&mut h);
         self.auto_detect.hash(&mut h);
         self.system_proxy.hash(&mut h);
         self.system_proxy_pac.hash(&mut h);
@@ -10260,6 +10368,7 @@ impl Desktop {
             ("nitro".into(), self.nitro),
             ("unity".into(), self.unity),
             ("city".into(), self.city),
+            ("classic_js".into(), self.classic_js),
             ("system_proxy".into(), self.system_proxy),
             ("system_proxy_pac".into(), self.system_proxy_pac),
             ("allow_city_helper".into(), self.allow_city_helper),

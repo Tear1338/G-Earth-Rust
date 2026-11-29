@@ -93,6 +93,8 @@ pub struct WebOptions {
     pub websocket_urls: Vec<String>,
     pub hotels: Hotels,
     pub city_mode: bool,
+    pub classic_js_mode: bool,
+    pub classic_js_token: [u8; 32],
     pub allow_city_helper: bool,
     pub city_keys: Option<crate::nitro_city::CityKeys>,
     /// Domains/hosts routed through the proxy by the built-in `/proxy.pac` script.
@@ -100,6 +102,8 @@ pub struct WebOptions {
 }
 impl WebOptions {
     pub fn new(listen: SocketAddr, identity_directory: PathBuf) -> Self {
+        let mut classic_js_token = [0u8; 32];
+        let _ = getrandom::fill(&mut classic_js_token);
         Self {
             listen,
             identity_directory,
@@ -117,6 +121,8 @@ impl WebOptions {
             websocket_urls: Vec::new(),
             hotels: Hotels::beta29(),
             city_mode: false,
+            classic_js_mode: false,
+            classic_js_token,
             allow_city_helper: false,
             city_keys: None,
             pac_hosts: Vec::new(),
@@ -235,6 +241,7 @@ struct PeerKey {
 struct Peer {
     key: PeerKey,
     modifier: tokio::sync::Mutex<Modifier>,
+    revision: Mutex<String>,
     active: AtomicBool,
     ready: AtomicBool,
     closed: AtomicBool,
@@ -255,6 +262,7 @@ impl Peer {
         Self {
             key,
             modifier: tokio::sync::Mutex::new(modifier),
+            revision: Mutex::new(NITRO_REVISION.into()),
             active: AtomicBool::new(false),
             ready: AtomicBool::new(false),
             closed: AtomicBool::new(false),
@@ -267,6 +275,12 @@ impl Peer {
             receivers: Mutex::new([Some(out_rx), Some(in_rx)]),
             stop,
         }
+    }
+    fn revision(&self) -> String {
+        self.revision
+            .lock()
+            .map(|r| r.clone())
+            .unwrap_or_else(|_| NITRO_REVISION.into())
     }
     fn enqueue(&self, direction: Direction, packet: Packet) -> io::Result<()> {
         self.enqueue_retaining(direction, packet)
@@ -393,7 +407,17 @@ impl Shared {
                     crate::nitro::HotelKind::Plain
                 }
             });
-        let modifier = if kind == crate::nitro::HotelKind::Hartico {
+        let is_classic_js = self.options.classic_js_mode
+            && key
+                .uri
+                .parse::<Uri>()
+                .ok()
+                .is_some_and(|u| crate::classic_js::is_classic_js_websocket(&u));
+        let modifier = if is_classic_js {
+            Modifier::ClassicJs(Box::new(crate::classic_js::ClassicJsCrypto::new(
+                self.options.classic_js_token,
+            )))
+        } else if kind == crate::nitro::HotelKind::Hartico {
             Modifier::Hartico(crate::nitro_assets::Hartico::new(self.hartico_key.lock().map_err(|_|io::Error::other("Hartico asset lock poisoned"))?.ok_or_else(||io::Error::other("Hartico logo key is unavailable; reload the hotel assets before connecting"))?))
         } else if kind == crate::nitro::HotelKind::HabboCity {
             Modifier::HabboCityPending
@@ -461,6 +485,16 @@ impl Shared {
         peer: &Arc<Peer>,
         uri: &Uri,
         city_activation: CityActivation,
+    ) -> io::Result<()> {
+        self.activate_session(peer, uri, city_activation, None)
+            .await
+    }
+    async fn activate_session(
+        self: &Arc<Self>,
+        peer: &Arc<Peer>,
+        uri: &Uri,
+        city_activation: CityActivation,
+        classic_hello: Option<(String, String)>,
     ) -> io::Result<()> {
         // Bound the control backlog by deferring new sessions until the
         // previous lifecycle has entered the consumer channel. Never hold
@@ -541,32 +575,57 @@ impl Shared {
             ));
             return Ok(());
         }
+        let (expected_revision, client_identifier, client_type, is_classic) =
+            if let Some((version, identifier)) = classic_hello {
+                let _ = self.events.try_send(Event::Identified {
+                    version: version.clone(),
+                    identifier: identifier.clone(),
+                });
+                (version, identifier, "FLASH".to_owned(), true)
+            } else {
+                (
+                    NITRO_REVISION.to_owned(),
+                    "HTML5".to_owned(),
+                    "NITRO".to_owned(),
+                    false,
+                )
+            };
+        if let Ok(mut rev) = peer.revision.lock() {
+            *rev = expected_revision.clone();
+        }
         let mut database = self.options.packet_info.clone();
         let mut publish_database = false;
-        if !database.entries().is_empty() && database.version != NITRO_REVISION {
+        if !database.entries().is_empty() && database.version != expected_revision {
             let _ = self.events.try_send(Event::Status(format!(
-                "Ignoring Nitro packet identifiers for revision {:?}; expected {:?}",
-                database.version, NITRO_REVISION
+                "Ignoring packet identifiers for revision {:?}; expected {:?}",
+                database.version, expected_revision
             )));
-            database = PacketInfoManager::new(NITRO_REVISION, Vec::new());
+            database = PacketInfoManager::new(&expected_revision, Vec::new());
             publish_database = true;
         }
         if database.entries().is_empty() && self.options.fetch_packet_info {
-            let _ = self
-                .events
-                .try_send(Event::Status("Loading Nitro packet identifiers...".into()));
+            let _ = self.events.try_send(Event::Status(if is_classic {
+                format!("Loading Classic HTML5 packet identifiers ({expected_revision})...")
+            } else {
+                "Loading Nitro packet identifiers...".into()
+            }));
             let result = match NitroLookupSlot::reserve() {
                 Ok(slot) => {
                     #[cfg(test)]
                     let lookup = self.options.nitro_lookup.clone();
                     let socks = self.options.upstream_socks.clone();
+                    let rev_for_lookup = expected_revision.clone();
                     let worker = tokio::task::spawn_blocking(move || {
                         let _slot = slot;
                         #[cfg(test)]
                         if let Some(lookup) = lookup {
                             return lookup();
                         }
-                        fetch_nitro_metadata(socks)
+                        if is_classic {
+                            PacketInfoManager::fetch_sulek_for_proxy(&rev_for_lookup, false, socks)
+                        } else {
+                            fetch_nitro_metadata(socks)
+                        }
                     });
                     let mut closed = peer.stop.subscribe();
                     if peer.closed.load(Ordering::Acquire) || self.stop.load(Ordering::Acquire) {
@@ -589,7 +648,8 @@ impl Shared {
                 }
                 Err(e) => {
                     let _ = self.events.try_send(Event::Status(format!(
-                        "Nitro connected without packet names: {e}"
+                        "{} connected without packet names: {e}",
+                        if is_classic { "Classic HTML5" } else { "Nitro" }
                     )));
                 }
             }
@@ -613,7 +673,7 @@ impl Shared {
         }
         if let Some(safety) = &self.options.packet_safety {
             if let Ok(mut safety) = safety.lock() {
-                safety.register_metadata(NITRO_REVISION, &database);
+                safety.register_metadata(&expected_revision, &database);
             }
         }
         if let Some(host) = &self.options.extensions {
@@ -630,9 +690,9 @@ impl Shared {
                         80
                     },
                 ),
-                version: NITRO_REVISION.into(),
-                identifier: "HTML5".into(),
-                client_type: "NITRO".into(),
+                version: expected_revision.clone(),
+                identifier: client_identifier,
+                client_type,
                 packets: database.clone(),
             })?);
         }
@@ -655,17 +715,29 @@ impl Shared {
                 } else {
                     80
                 });
+        let label_prefix = if is_classic { "Classic HTML5" } else { "Nitro" };
         let _ = self.events.try_send(Event::Connected(format!(
-            "Nitro {}:{connected_port}",
+            "{label_prefix} {}:{connected_port}",
             uri.host().unwrap_or("")
         )));
         Ok(())
     }
+    #[cfg(test)]
     async fn packet(
         self: &Arc<Self>,
         direction: Direction,
         packet: Packet,
         injected: bool,
+    ) -> io::Result<Option<Packet>> {
+        self.packet_for_revision(direction, packet, injected, NITRO_REVISION.to_owned())
+            .await
+    }
+    async fn packet_for_revision(
+        self: &Arc<Self>,
+        direction: Direction,
+        packet: Packet,
+        injected: bool,
+        revision: String,
     ) -> io::Result<Option<Packet>> {
         let state = self.clone();
         tokio::task::spawn_blocking(move || {
@@ -682,7 +754,7 @@ impl Shared {
             if !injected {
                 if let Some(safety) = &state.options.packet_safety {
                     if let Ok(mut safety) = safety.lock() {
-                        safety.observe(NITRO_REVISION, direction, message.packet.header());
+                        safety.observe(&revision, direction, message.packet.header());
                     }
                 }
                 if let Some(service) = &state.options.admin_service {
@@ -735,17 +807,38 @@ impl Handler {
                 .unwrap()
                 .into();
         }
+        if self.0.options.classic_js_mode
+            && request
+                .headers()
+                .get("upgrade")
+                .and_then(|v| v.to_str().ok())
+                .is_some_and(|v| v.eq_ignore_ascii_case("websocket"))
+            && crate::classic_js::is_classic_js_websocket(request.uri())
+            && !request.headers().contains_key("sec-websocket-protocol")
+        {
+            request.headers_mut().insert(
+                "sec-websocket-protocol",
+                crate::classic_js::CLASSIC_JS_SUBPROTOCOL.parse().unwrap(),
+            );
+        }
         let is_city_wasm = request
             .uri()
             .host()
             .is_some_and(crate::nitro::is_habbocity_host)
             && request.uri().path().ends_with(".wasm");
+        let is_classic_js = self.0.options.classic_js_mode
+            && crate::classic_js::is_classic_js_script(
+                request.uri().host().unwrap_or(""),
+                request.uri().path(),
+            );
         self.1 = if request.uri().host() == Some("images.hartico.tv")
             && request.uri().path() == "/cosmos/img/logos/logo.png"
         {
             1
         } else if is_city_wasm {
             2
+        } else if is_classic_js {
+            4
         } else {
             0
         };
@@ -787,7 +880,7 @@ impl Handler {
         }
         use http_body_util::BodyExt;
         let (mut parts, mut body) = response.into_parts();
-        if self.1 == 3 {
+        if self.1 == 3 || self.1 == 4 {
             for name in [
                 "age",
                 "cache-control",
@@ -806,22 +899,27 @@ impl Handler {
             parts
                 .headers
                 .insert("x-modified-by", "G-Earth-Rust".parse().unwrap());
-            if self
-                .2
-                .as_ref()
-                .is_some_and(|asset| asset.kind == crate::unity_assets::AssetKind::Data)
+            if self.1 == 3
+                && self
+                    .2
+                    .as_ref()
+                    .is_some_and(|asset| asset.kind == crate::unity_assets::AssetKind::Data)
             {
                 return Response::from_parts(parts, body);
             }
         }
         let maximum = if self.1 == 3 {
             crate::unity_wasm::MAX_WASM
+        } else if self.1 == 4 {
+            32 * 1024 * 1024
         } else {
             16 * 1024 * 1024
         };
         let mut bytes = Vec::new();
         let download_timeout = if self.1 == 3 {
             Duration::from_secs(180)
+        } else if self.1 == 4 {
+            Duration::from_secs(60)
         } else {
             Duration::from_secs(20)
         };
@@ -879,6 +977,66 @@ impl Handler {
                         .status(StatusCode::BAD_GATEWAY)
                         .body(Body::from(
                             "Unity asset patch failed; see G-Earth Rust status",
+                        ))
+                        .unwrap()
+                }
+            };
+        }
+        if self.1 == 4 {
+            let is_gzip = parts
+                .headers
+                .get("content-encoding")
+                .and_then(|v| v.to_str().ok())
+                .is_some_and(|v| v.eq_ignore_ascii_case("gzip"));
+            let token_hex = crate::classic_js::token_to_hex(&self.0.options.classic_js_token);
+            let result = tokio::task::spawn_blocking(move || -> io::Result<Vec<u8>> {
+                use std::io::Read;
+                let plain = if is_gzip {
+                    let mut decoded = Vec::new();
+                    flate2::read::GzDecoder::new(&bytes[..])
+                        .take(32 * 1024 * 1024 + 1)
+                        .read_to_end(&mut decoded)?;
+                    if decoded.len() > 32 * 1024 * 1024 {
+                        return Err(io::Error::other(
+                            "Classic HTML5 launcher exceeds 32 MiB after decompression",
+                        ));
+                    }
+                    decoded
+                } else {
+                    bytes
+                };
+                let source = String::from_utf8(plain).map_err(|_| {
+                    io::Error::other("Classic HTML5 launcher response was not UTF-8 JavaScript")
+                })?;
+                let patched = crate::classic_js::patch_launcher_js(&source, &token_hex)?;
+                Ok(patched.into_bytes())
+            })
+            .await
+            .map_err(io::Error::other)
+            .and_then(|result| result);
+            return match result {
+                Ok(patched_bytes) => {
+                    parts.headers.remove("transfer-encoding");
+                    parts.headers.remove("content-encoding");
+                    parts.headers.remove("content-md5");
+                    parts.headers.remove("digest");
+                    parts.headers.insert(
+                        "content-length",
+                        patched_bytes.len().to_string().parse().unwrap(),
+                    );
+                    let _ = self.0.events.try_send(Event::Status(
+                        "Classic HTML5 launcher patched; waiting for game WebSocket...".into(),
+                    ));
+                    Response::from_parts(parts, Body::from(patched_bytes))
+                }
+                Err(error) => {
+                    let _ = self.0.events.try_send(Event::Error(format!(
+                        "Classic HTML5 launcher patch failed: {error}"
+                    )));
+                    Response::builder()
+                        .status(StatusCode::BAD_GATEWAY)
+                        .body(Body::from(
+                            "Classic HTML5 launcher patch failed; see G-Earth Rust status",
                         ))
                         .unwrap()
                 }
@@ -1025,6 +1183,8 @@ impl WebSocketHandler for Handler {
         let mut decoder = FrameDecoder::default();
         let mut decided = false;
         let is_city_host = uri.host().is_some_and(crate::nitro::is_habbocity_host);
+        let is_classic_js_ws =
+            self.0.options.classic_js_mode && crate::classic_js::is_classic_js_websocket(&uri);
         let result:io::Result<()> = async {
             loop {
                 if self.0.stop.load(Ordering::Acquire)||peer.closed.load(Ordering::Acquire){break;}
@@ -1033,43 +1193,56 @@ impl WebSocketHandler for Handler {
                     _=tick.tick(), if direction==Direction::ToServer&&peer.ready.load(Ordering::Acquire)=>{
                         if let Some(host)=&self.0.options.extensions{if let Some(epoch)=*peer.extension_session.lock().map_err(|_|io::Error::other("Nitro extension session lock poisoned"))?{host.forward_owned_injections(epoch,|direction,packet|peer.enqueue_retaining(direction,packet))?;}}
                     },
-                    packet=injections.recv()=>{let Some(packet)=packet else{break;};peer.queued.fetch_sub(packet.bytes().len(),Ordering::AcqRel);let mut modifier=peer.modifier.lock().await;if let Some(packet)=self.0.packet(direction,packet,true).await?{let bytes=modifier.encode(direction,packet.bytes().to_vec())?;sink.send(WsMessage::Binary(bytes.into())).await.map_err(io::Error::other)?;}},
+                    packet=injections.recv()=>{let Some(packet)=packet else{break;};peer.queued.fetch_sub(packet.bytes().len(),Ordering::AcqRel);let mut modifier=peer.modifier.lock().await;if let Some(packet)=self.0.packet_for_revision(direction,packet,true,peer.revision()).await?{let bytes=modifier.encode(direction,packet.bytes().to_vec())?;sink.send(WsMessage::Binary(bytes.into())).await.map_err(io::Error::other)?;}},
                     message=stream.next()=>{
                         let Some(message)=message else{break;};let message=message.map_err(io::Error::other)?;
                         if let WsMessage::Binary(bytes)=message {
                             if direction==Direction::ToServer&&!decided {
                                 decided=true;
-                                let url=uri.to_string();
-                                let normalized_url=crate::nitro::normalize_websocket_url(&url);
-                                let configured=self.0.options.hotels.find(&url).is_some()
-                                    ||(self.0.options.city_mode&&is_city_host)
-                                    ||self.0.options.websocket_urls.iter().any(|u|{match u.strip_suffix('*'){Some(prefix)=>normalized_url.starts_with(prefix),None=>u==normalized_url.as_ref()}});
-                                let parsed_first_header=first_evawire_header(&bytes);
-                                let hello=parsed_first_header==Some(4000);
-                                let city_link_control=is_city_host&&parsed_first_header.is_some_and(|h|(7701..=7705).contains(&h)||h==2419);
-                                let city_plain=hello||city_link_control;
-                                let city_activation=if !is_city_host {
-                                    CityActivation::None
-                                } else if parsed_first_header==Some(7702) {
-                                    CityActivation::Migrate
+                                if is_classic_js_ws {
+                                    let classic_hello = crate::classic_js::parse_client_hello(&bytes)
+                                        .or_else(|| Some(("classic-js".into(), "FLASH32".into())));
+                                    self.0
+                                        .activate_session(
+                                            &peer,
+                                            &uri,
+                                            CityActivation::Replace,
+                                            classic_hello,
+                                        )
+                                        .await?;
                                 } else {
-                                    CityActivation::Replace
-                                };
-                                if self.0.options.detect_nitro&&(configured||hello){
-                                    {
-                                        let mut modifier=peer.modifier.lock().await;
-                                        if matches!(*modifier,Modifier::HabboCityPending){
-                                            if city_plain {
-                                                *modifier=Modifier::Plain;
-                                                let _=self.0.events.try_send(Event::Status(format!("HabboCity connected (Nitro EvaWire): {url}")));
-                                            } else {
-                                                let keys=self.0.city_keys.lock().map_err(|_|io::Error::other("HabboCity key lock poisoned"))?.clone().ok_or_else(||io::Error::other("HabboCity keys are unavailable; import keys or enable Nitro Helper, then reload (Ctrl+F5) https://habbocity.fr/hotel"))?;
-                                                *modifier=Modifier::HabboCity(Box::new(crate::nitro_city::HabboCity::new(keys)));
-                                                let _=self.0.events.try_send(Event::Status(format!("HabboCity connected (City crypto): {url}")));
+                                    let url=uri.to_string();
+                                    let normalized_url=crate::nitro::normalize_websocket_url(&url);
+                                    let configured=self.0.options.hotels.find(&url).is_some()
+                                        ||(self.0.options.city_mode&&is_city_host)
+                                        ||self.0.options.websocket_urls.iter().any(|u|{match u.strip_suffix('*'){Some(prefix)=>normalized_url.starts_with(prefix),None=>u==normalized_url.as_ref()}});
+                                    let parsed_first_header=first_evawire_header(&bytes);
+                                    let hello=parsed_first_header==Some(4000);
+                                    let city_link_control=is_city_host&&parsed_first_header.is_some_and(|h|(7701..=7705).contains(&h)||h==2419);
+                                    let city_plain=hello||city_link_control;
+                                    let city_activation=if !is_city_host {
+                                        CityActivation::None
+                                    } else if parsed_first_header==Some(7702) {
+                                        CityActivation::Migrate
+                                    } else {
+                                        CityActivation::Replace
+                                    };
+                                    if self.0.options.detect_nitro&&(configured||hello){
+                                        {
+                                            let mut modifier=peer.modifier.lock().await;
+                                            if matches!(*modifier,Modifier::HabboCityPending){
+                                                if city_plain {
+                                                    *modifier=Modifier::Plain;
+                                                    let _=self.0.events.try_send(Event::Status(format!("HabboCity connected (Nitro EvaWire): {url}")));
+                                                } else {
+                                                    let keys=self.0.city_keys.lock().map_err(|_|io::Error::other("HabboCity key lock poisoned"))?.clone().ok_or_else(||io::Error::other("HabboCity keys are unavailable; import keys or enable Nitro Helper, then reload (Ctrl+F5) https://habbocity.fr/hotel"))?;
+                                                    *modifier=Modifier::HabboCity(Box::new(crate::nitro_city::HabboCity::new(keys)));
+                                                    let _=self.0.events.try_send(Event::Status(format!("HabboCity connected (City crypto): {url}")));
+                                                }
                                             }
                                         }
+                                        self.0.activate_with_migration(&peer,&uri,city_activation).await?;
                                     }
-                                    self.0.activate_with_migration(&peer,&uri,city_activation).await?;
                                 }
                             }
                             if peer.active.load(Ordering::Acquire){
@@ -1077,8 +1250,11 @@ impl WebSocketHandler for Handler {
                                 if peer.closed.load(Ordering::Acquire){break;}
                                 let mut modifier=peer.modifier.lock().await;
                                 match modifier.decode(direction,bytes.to_vec())? {
+                                    Decoded::Drop=>{
+                                        let _=self.0.events.try_send(Event::Status("Classic HTML5 RC4 encryption synchronized".into()));
+                                    }
                                     Decoded::Bypass(bytes)=>sink.send(WsMessage::Binary(bytes.into())).await.map_err(io::Error::other)?,
-                                    Decoded::PacketBytes(bytes)=>for chunk in bytes.chunks(65536){decoder.push(chunk).map_err(io::Error::other)?;while let Some(packet)=decoder.next_packet().map_err(io::Error::other)?{if is_city_host&&(7701..=7705).contains(&packet.header()){let bytes=modifier.encode(direction,packet.bytes().to_vec())?;sink.send(WsMessage::Binary(bytes.into())).await.map_err(io::Error::other)?;}else if let Some(packet)=self.0.packet(direction,packet,false).await?{let bytes=modifier.encode(direction,packet.bytes().to_vec())?;sink.send(WsMessage::Binary(bytes.into())).await.map_err(io::Error::other)?;}}},
+                                    Decoded::PacketBytes(bytes)=>for chunk in bytes.chunks(65536){decoder.push(chunk).map_err(io::Error::other)?;while let Some(packet)=decoder.next_packet().map_err(io::Error::other)?{if is_city_host&&(7701..=7705).contains(&packet.header()){let bytes=modifier.encode(direction,packet.bytes().to_vec())?;sink.send(WsMessage::Binary(bytes.into())).await.map_err(io::Error::other)?;}else if let Some(packet)=self.0.packet_for_revision(direction,packet,false,peer.revision()).await?{let bytes=modifier.encode(direction,packet.bytes().to_vec())?;sink.send(WsMessage::Binary(bytes.into())).await.map_err(io::Error::other)?;}}},
                                 }
                             }else{sink.send(WsMessage::Binary(bytes)).await.map_err(io::Error::other)?;}
                         }else{let close=message.is_close();sink.send(message).await.map_err(io::Error::other)?;if close{break;}}
@@ -1187,10 +1363,11 @@ impl WebProxy {
     }
     pub fn schedule_context(&self) -> Option<NitroScheduleContext> {
         let peer = self.state.active()?;
+        let version = peer.revision();
         let packets = peer.schedule_metadata.lock().ok()?.as_ref()?.clone();
         Some(NitroScheduleContext {
             peer,
-            version: NITRO_REVISION.into(),
+            version,
             packets,
         })
     }
