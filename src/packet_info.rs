@@ -10,6 +10,28 @@ fn valid_sulek_version(version: &str) -> bool {
             .all(|b| b.is_ascii_alphanumeric() || b"._-".contains(&b))
 }
 
+fn win63_fallback_candidates(version: &str) -> Option<(String, String)> {
+    let rest = version
+        .strip_prefix("OSX63-")
+        .or_else(|| version.strip_prefix("MAC63-"))
+        .or_else(|| version.strip_prefix("LNX63-"))?;
+    let timestamp = rest.split('-').next().filter(|ts| !ts.is_empty())?;
+    Some((format!("WIN63-{rest}"), format!("WIN63-{timestamp}-")))
+}
+
+fn find_matching_win63_release(bytes: &[u8], prefix: &str) -> Option<String> {
+    let json: serde_json::Value = serde_json::from_slice(bytes).ok()?;
+    let list = json.as_array()?;
+    for item in list {
+        if let Some(ver) = item["version"].as_str() {
+            if ver.starts_with(prefix) && valid_sulek_version(ver) {
+                return Some(ver.to_owned());
+            }
+        }
+    }
+    None
+}
+
 pub(crate) fn resolve_sulek_version(
     requested: &str,
     origins: bool,
@@ -238,8 +260,43 @@ impl PacketInfoManager {
         ));
         let mut database =
             Self::load_or_refresh(&cache, &version, std::time::SystemTime::now(), || {
-                Self::from_json(&version, &download_json(agent, &url)?)
-                    .map_err(std::io::Error::other)
+                let primary = download_json(agent, &url).and_then(|bytes| {
+                    Self::from_json(&version, &bytes).map_err(std::io::Error::other)
+                });
+                if origins {
+                    return primary;
+                }
+                if let Ok(db) = &primary {
+                    if !db.entries().is_empty() {
+                        return primary;
+                    }
+                }
+                if let Some((exact_win63, ts_prefix)) = win63_fallback_candidates(&version) {
+                    let exact_url = format!("{base_url}/releases/{exact_win63}/messages");
+                    if let Ok(bytes) = download_json(agent, &exact_url) {
+                        if let Ok(db) = Self::from_json(&version, &bytes) {
+                            if !db.entries().is_empty() {
+                                return Ok(db);
+                            }
+                        }
+                    }
+                    let list_url = format!("{base_url}/releases?variant=flash-windows");
+                    if let Ok(list_bytes) = download_json(agent, &list_url) {
+                        if let Some(matched) = find_matching_win63_release(&list_bytes, &ts_prefix)
+                        {
+                            let matched_url =
+                                format!("{base_url}/releases/flash-windows/{matched}/messages");
+                            if let Ok(bytes) = download_json(agent, &matched_url) {
+                                if let Ok(db) = Self::from_json(&version, &bytes) {
+                                    if !db.entries().is_empty() {
+                                        return Ok(db);
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
+                primary
             })?;
         // PacketInfoManagerRemote only adopts a provider's version when it
         // returns at least one entry, even if discovery found a newer release.
@@ -254,7 +311,9 @@ impl PacketInfoManager {
         now: std::time::SystemTime,
         fetch: impl FnOnce() -> std::io::Result<Self>,
     ) -> std::io::Result<Self> {
-        let cached = Self::load_cache(path, version).ok();
+        let cached = Self::load_cache(path, version)
+            .ok()
+            .filter(|db| !db.entries().is_empty());
         let fresh = std::fs::metadata(path)
             .and_then(|metadata| metadata.modified())
             .map(|modified| {
@@ -270,7 +329,9 @@ impl PacketInfoManager {
         let refresh = RefreshGuard::new(path);
         match fetch() {
             Ok(database) => {
-                refresh.save_if_current(&database);
+                if !database.entries().is_empty() {
+                    refresh.save_if_current(&database);
+                }
                 Ok(database)
             }
             Err(error) => cached.ok_or(error),
@@ -937,5 +998,33 @@ mod cache_refresh_tests {
         assert!(reloaded.contains(&(Direction::ToClient, 7701, "CityLinkAck".into())));
         let _ = std::fs::remove_file(&path);
         let _ = std::fs::remove_dir(&dir);
+    }
+
+    #[test]
+    fn macos_osx63_win63_fallback_and_empty_cache_skip_work() {
+        let (exact, prefix) = win63_fallback_candidates("OSX63-202611201617-999999999").unwrap();
+        assert_eq!(exact, "WIN63-202611201617-999999999");
+        assert_eq!(prefix, "WIN63-202611201617-");
+        assert!(win63_fallback_candidates("WIN63-202611201617-120873662").is_none());
+
+        let list = br#"[{"version":"WIN63-202611201617-120873662"},{"version":"WIN63-202611041140-327405090"}]"#;
+        assert_eq!(
+            find_matching_win63_release(list, &prefix).as_deref(),
+            Some("WIN63-202611201617-120873662")
+        );
+
+        let path =
+            std::env::temp_dir().join(format!("gearth-empty-cache-{}.bin", std::process::id()));
+        let _ = std::fs::remove_file(&path);
+        let empty = PacketInfoManager::new("NEW-REV", Vec::new());
+        let res = PacketInfoManager::load_or_refresh(&path, "NEW-REV", SystemTime::now(), || {
+            Ok(empty.clone())
+        })
+        .unwrap();
+        assert!(res.entries().is_empty());
+        assert!(
+            !path.exists(),
+            "empty databases must not be persisted to cache"
+        );
     }
 }

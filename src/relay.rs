@@ -1392,7 +1392,7 @@ fn run_session(
                     if let (Ok(version), Ok(identifier)) =
                         (probe.read_string(), probe.read_string())
                     {
-                        if probe.remaining() == 0
+                        if matches!(probe.remaining(), 0 | 8)
                             && !version.is_empty()
                             && version.len() <= 1024
                             && identifier.len() <= 1024
