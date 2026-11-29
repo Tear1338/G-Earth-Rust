@@ -410,6 +410,7 @@ struct Desktop {
     logger_hashes: bool,
     logger_message_id: bool,
     logger_friendly: bool,
+    logger_category_filter: logger_ui::PacketCategory,
     selected_log_index: Option<i32>,
     logger_representation: PacketRepresentation,
     logger_extra_legacy: bool,
@@ -1174,6 +1175,7 @@ impl Default for Desktop {
             logger_hashes: false,
             logger_message_id: false,
             logger_friendly: true,
+            logger_category_filter: logger_ui::PacketCategory::All,
             selected_log_index: None,
             logger_representation: PacketRepresentation::Expression,
             logger_extra_legacy: false,
@@ -4546,6 +4548,41 @@ impl Desktop {
                 self.logger_friendly = true;
             }
         });
+        let french_ui = self.language.eq_ignore_ascii_case("fr");
+        if self.logger_friendly {
+            let dark = ui.visuals().dark_mode;
+            let muted_fg = self
+                .theme
+                .palette_with_accent(self.custom_accent)
+                .text_muted;
+            ui.horizontal_wrapped(|ui| {
+                ui.spacing_mut().item_spacing.x = 4.0;
+                ui.spacing_mut().item_spacing.y = 3.0;
+                for &cat in &logger_ui::FILTER_CATEGORIES {
+                    let active = self.logger_category_filter == cat;
+                    let (bg, fg) = cat.badge_colors(dark);
+                    let label = cat.label(french_ui);
+                    let btn = if active {
+                        egui::Button::new(egui::RichText::new(label).color(fg).strong().size(11.0))
+                            .fill(bg)
+                            .rounding(egui::Rounding::same(3.0))
+                            .small()
+                    } else {
+                        egui::Button::new(egui::RichText::new(label).color(muted_fg).size(11.0))
+                            .fill(egui::Color32::TRANSPARENT)
+                            .rounding(egui::Rounding::same(3.0))
+                            .small()
+                    };
+                    if ui.add(btn).clicked() {
+                        if active && cat != logger_ui::PacketCategory::All {
+                            self.logger_category_filter = logger_ui::PacketCategory::All;
+                        } else {
+                            self.logger_category_filter = cat;
+                        }
+                    }
+                }
+            });
+        }
         if self.logger_show_stats {
             let palette = self.theme.palette_with_accent(self.custom_accent);
             let top = self.logger_stats.top_headers(8);
@@ -4641,31 +4678,58 @@ impl Desktop {
         let hide_noisy = self.logger_hide_noisy;
         let hidden_headers = &self.logger_hidden_headers;
         let packet_info_ref = &self.packet_info;
+        let friendly_mode = self.logger_friendly;
+        let category_filter = self.logger_category_filter;
         let filtered: Vec<_> = self
             .logs
             .iter()
             .filter(|row| {
-                if !log_row_matches(
-                    row,
-                    &filter,
-                    matching_metadata,
-                    display_outgoing,
-                    display_incoming,
-                ) {
-                    return false;
-                }
                 let dir = row.message.direction;
                 let hdr = row.message.packet.header();
                 if hidden_headers.contains(&(dir, hdr)) {
                     return false;
                 }
-                if hide_noisy {
-                    let (names, _) = row
+                let dir_visible = match dir {
+                    Direction::ToServer => display_outgoing,
+                    Direction::ToClient => display_incoming,
+                };
+                if !dir_visible {
+                    return false;
+                }
+                let need_names = hide_noisy
+                    || (friendly_mode && category_filter != logger_ui::PacketCategory::All)
+                    || (friendly_mode && !filter.is_empty());
+                let names = if need_names {
+                    let (n, _) = row
                         .packet_metadata
                         .get_or_init(|| log_packet_metadata(packet_info_ref, dir, hdr));
-                    if logger_ui::is_noisy_packet(dir, hdr, names) {
-                        return false;
-                    }
+                    n.as_str()
+                } else {
+                    ""
+                };
+                if hide_noisy && logger_ui::is_noisy_packet(dir, hdr, names) {
+                    return false;
+                }
+                if friendly_mode
+                    && category_filter != logger_ui::PacketCategory::All
+                    && logger_ui::classify_packet(dir, hdr, names) != category_filter
+                {
+                    return false;
+                }
+                if !filter.is_empty()
+                    && !log_row_matches(
+                        row,
+                        &filter,
+                        matching_metadata,
+                        display_outgoing,
+                        display_incoming,
+                    )
+                    && !(friendly_mode
+                        && logger_ui::matches_explanation_search(
+                            dir, hdr, names, &filter, french_ui,
+                        ))
+                {
+                    return false;
                 }
                 true
             })
@@ -4692,13 +4756,18 @@ impl Desktop {
             && self
                 .selected_log_index
                 .is_some_and(|sel| self.logs.iter().any(|row| row.message.index == sel));
-        let inspector_reserve = if has_selected { 164.0 } else { 0.0 };
+        let inspector_reserve = if has_selected { 200.0 } else { 0.0 };
         let log_height = (ui.available_height() - 28.0 - inspector_reserve).max(96.0);
         if self.logger_friendly {
             let palette = self.theme.palette_with_accent(self.custom_accent);
             let dark = ui.visuals().dark_mode;
             let empty_payload = self.i18n.text("rust.logger.empty_payload");
-            let friendly_row_h = 46.0;
+            let friendly_row_h = 62.0;
+            let desc_color = if dark {
+                egui::Color32::from_rgb(206, 212, 224)
+            } else {
+                egui::Color32::from_rgb(56, 62, 74)
+            };
             egui::ScrollArea::vertical()
                 .id_salt("friendly_logger_scroll")
                 .max_height(log_height)
@@ -4763,8 +4832,8 @@ impl Desktop {
                         } else {
                             m.packet.bytes().len()
                         };
-                        let summary = if row.skipped {
-                            row.expression.clone()
+                        let decoded_fields = if row.skipped {
+                            Vec::new()
                         } else {
                             let (expr, _, _) = row.packet_expression.get_or_init(|| {
                                 let (expression, known) =
@@ -4783,8 +4852,28 @@ impl Desktop {
                             } else {
                                 expr
                             };
-                            let fields = logger_ui::parse_expression_fields(source);
-                            logger_ui::summarize_fields(&fields, &empty_payload, 140)
+                            logger_ui::parse_expression_fields(source)
+                        };
+                        let explanation = logger_ui::explain_packet(
+                            m.direction,
+                            m.packet.header(),
+                            names,
+                            &decoded_fields,
+                            payload_len,
+                            row.skipped,
+                            french_ui,
+                        );
+                        let (cat_bg, cat_fg) = explanation.category.badge_colors(dark);
+                        let summary = if row.skipped {
+                            row.expression.clone()
+                        } else {
+                            logger_ui::summarize_fields_named(
+                                &decoded_fields,
+                                explanation.field_names,
+                                &empty_payload,
+                                french_ui,
+                                140,
+                            )
                         };
 
                         let card = egui::Frame::none()
@@ -4796,6 +4885,7 @@ impl Desktop {
                                 bottom: 4.0,
                             })
                             .show(ui, |ui| {
+                                ui.spacing_mut().item_spacing.y = 2.0;
                                 ui.set_min_size(egui::vec2(
                                     (ui.available_width() - 4.0).max(200.0),
                                     friendly_row_h - 8.0,
@@ -4809,6 +4899,12 @@ impl Desktop {
                                         };
                                     logger_ui::badge_pill_with_icon(
                                         ui, dir_icon, dir_label, badge_bg, badge_fg,
+                                    );
+                                    logger_ui::badge_pill(
+                                        ui,
+                                        explanation.category.label(french_ui),
+                                        cat_bg,
+                                        cat_fg,
                                     );
                                     ui.add(
                                         egui::Label::new(
@@ -4858,8 +4954,17 @@ impl Desktop {
                                 });
                                 ui.add(
                                     egui::Label::new(
+                                        egui::RichText::new(&explanation.description)
+                                            .size(11.5)
+                                            .color(desc_color),
+                                    )
+                                    .truncate(),
+                                );
+                                ui.add(
+                                    egui::Label::new(
                                         egui::RichText::new(&summary)
                                             .small()
+                                            .monospace()
                                             .color(palette.text_muted),
                                     )
                                     .truncate(),
@@ -5094,10 +5199,31 @@ impl Desktop {
                         row.expression.as_str()
                     };
                     let fields = logger_ui::parse_expression_fields(expr_source);
+                    let inspector_payload_len = if m.packet.format() == PacketFormat::EvaWire {
+                        m.packet.bytes().len().saturating_sub(4)
+                    } else {
+                        m.packet.bytes().len()
+                    };
+                    let inspector_expl = logger_ui::explain_packet(
+                        m.direction,
+                        m.packet.header(),
+                        names,
+                        &fields,
+                        inspector_payload_len,
+                        row.skipped,
+                        french_ui,
+                    );
+                    let (insp_cat_bg, insp_cat_fg) = inspector_expl.category.badge_colors(dark);
                     ui.add_space(4.0);
                     group_box(ui, self.theme, egui::Margin::symmetric(8.0, 6.0), |ui| {
                         ui.set_min_width((ui.available_width() - 4.0).max(200.0));
                         ui.horizontal(|ui| {
+                            logger_ui::badge_pill(
+                                ui,
+                                inspector_expl.category.label(french_ui),
+                                insp_cat_bg,
+                                insp_cat_fg,
+                            );
                             ui.strong(format!(
                                 "{} — {title} (ID {})",
                                 self.i18n.text("rust.logger.inspector"),
@@ -5132,6 +5258,22 @@ impl Desktop {
                                 },
                             );
                         });
+                        ui.add_space(2.0);
+                        egui::Frame::none()
+                            .fill(if dark {
+                                egui::Color32::from_rgb(38, 42, 52)
+                            } else {
+                                egui::Color32::from_rgb(240, 244, 250)
+                            })
+                            .rounding(egui::Rounding::same(4.0))
+                            .inner_margin(egui::Margin::symmetric(7.0, 3.0))
+                            .show(ui, |ui| {
+                                ui.label(
+                                    egui::RichText::new(&inspector_expl.description)
+                                        .size(12.0)
+                                        .color(desc_color),
+                                );
+                            });
                         if !hashes.is_empty() {
                             ui.small(
                                 egui::RichText::new(format!("Hash: {hashes}"))
@@ -5141,7 +5283,7 @@ impl Desktop {
                         ui.add_space(3.0);
                         egui::ScrollArea::vertical()
                             .id_salt("logger_inspector_fields")
-                            .max_height(52.0)
+                            .max_height(56.0)
                             .show(ui, |ui| {
                                 if fields.is_empty() {
                                     ui.small(
@@ -5151,35 +5293,36 @@ impl Desktop {
                                     );
                                 } else {
                                     ui.horizontal_wrapped(|ui| {
-                                        for field in &fields {
-                                            let bg = if field.is_string {
-                                                if dark {
-                                                    egui::Color32::from_rgb(45, 78, 52)
-                                                } else {
-                                                    egui::Color32::from_rgb(225, 244, 229)
-                                                }
-                                            } else if dark {
-                                                egui::Color32::from_rgb(56, 56, 64)
+                                        for (idx, field) in fields.iter().enumerate() {
+                                            let (bg, label_fg) =
+                                                logger_ui::field_chip_colors(field, dark);
+                                            let kind_label = logger_ui::friendly_field_kind(
+                                                field.kind, french_ui,
+                                            );
+                                            let chip_key = if let Some(param) =
+                                                inspector_expl.field_names.get(idx)
+                                            {
+                                                format!("{param} ({kind_label}):")
                                             } else {
-                                                egui::Color32::from_rgb(236, 238, 242)
+                                                format!("{kind_label}:")
                                             };
+                                            let chip_val =
+                                                logger_ui::friendly_field_value(field, french_ui);
                                             egui::Frame::none()
                                                 .fill(bg)
                                                 .rounding(egui::Rounding::same(3.0))
-                                                .inner_margin(egui::Margin::symmetric(5.0, 2.0))
+                                                .inner_margin(egui::Margin::symmetric(6.0, 2.0))
                                                 .show(ui, |ui| {
                                                     ui.horizontal(|ui| {
-                                                        ui.spacing_mut().item_spacing.x = 3.0;
+                                                        ui.spacing_mut().item_spacing.x = 4.0;
                                                         ui.label(
-                                                            egui::RichText::new(format!(
-                                                                "{}:",
-                                                                field.kind
-                                                            ))
-                                                            .small()
-                                                            .color(palette.text_muted),
+                                                            egui::RichText::new(&chip_key)
+                                                                .small()
+                                                                .strong()
+                                                                .color(label_fg),
                                                         );
                                                         ui.label(
-                                                            egui::RichText::new(&field.value)
+                                                            egui::RichText::new(chip_val)
                                                                 .small()
                                                                 .monospace(),
                                                         );
