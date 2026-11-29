@@ -311,9 +311,7 @@ impl PacketInfoManager {
         now: std::time::SystemTime,
         fetch: impl FnOnce() -> std::io::Result<Self>,
     ) -> std::io::Result<Self> {
-        let cached = Self::load_cache(path, version)
-            .ok()
-            .filter(|db| !db.entries().is_empty());
+        let cached = Self::load_cache(path, version).ok();
         let fresh = std::fs::metadata(path)
             .and_then(|metadata| metadata.modified())
             .map(|modified| {
@@ -322,16 +320,14 @@ impl PacketInfoManager {
             })
             .unwrap_or(false);
         if fresh {
-            if let Some(database) = cached.as_ref() {
+            if let Some(database) = cached.as_ref().filter(|db| !db.entries().is_empty()) {
                 return Ok(database.clone());
             }
         }
         let refresh = RefreshGuard::new(path);
         match fetch() {
             Ok(database) => {
-                if !database.entries().is_empty() {
-                    refresh.save_if_current(&database);
-                }
+                refresh.save_if_current(&database);
                 Ok(database)
             }
             Err(error) => cached.ok_or(error),
@@ -1022,9 +1018,18 @@ mod cache_refresh_tests {
         })
         .unwrap();
         assert!(res.entries().is_empty());
-        assert!(
-            !path.exists(),
-            "empty databases must not be persisted to cache"
-        );
+        // An empty cached database must NOT short-circuit a subsequent fresh lookup.
+        let populated = PacketInfoManager::from_json(
+            "NEW-REV",
+            br#"{"messages":{"incoming":[{"id":42,"name":"ChatEvent"}],"outgoing":[]}}"#,
+        )
+        .unwrap();
+        let refreshed =
+            PacketInfoManager::load_or_refresh(&path, "NEW-REV", SystemTime::now(), || {
+                Ok(populated.clone())
+            })
+            .unwrap();
+        assert_eq!(refreshed.entries().len(), 1);
+        let _ = std::fs::remove_file(&path);
     }
 }
