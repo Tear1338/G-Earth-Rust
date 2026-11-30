@@ -401,6 +401,9 @@ pub fn extract_packet_info(script: &str) -> Option<PacketInfoManager> {
     let mut room_ready_idx = None;
     let mut floor_height_idx = None;
     let mut room_property_idx = None;
+    let mut catalog_index_idx = None;
+    let mut messenger_init_idx = None;
+    let mut achievement_idx = None;
     for (idx, &(id, _)) in events.iter().enumerate() {
         let (eb, _, pb) = get_ev_bodies(idx);
         if eb.contains("get encryptedPrime()") && eb.contains("get encryptedGenerator()") {
@@ -452,6 +455,118 @@ pub fn extract_packet_info(script: &str) -> Option<PacketInfoManager> {
             add(Direction::ToClient, id, "FlatCreated");
         } else if pb.contains("get roomId()") && pb.contains("get controllers()") {
             add(Direction::ToClient, id, "FlatControllers");
+        } else if pb.contains("get balance()") && pb.contains("Number.parseInt(") {
+            add(Direction::ToClient, id, "CreditBalance");
+        } else if pb.contains("this.productName=") && !pb.contains("this.productDescription=") {
+            add(Direction::ToClient, id, "ScrSendUserInfo");
+        } else if pb.contains("get amount()")
+            && pb.contains("get change()")
+            && pb.contains("get type()")
+        {
+            add(Direction::ToClient, id, "HabboActivityPointNotification");
+        } else if pb.contains("get points()") && pb.contains("this._points.set(") {
+            add(Direction::ToClient, id, "ActivityPoints");
+        } else if pb.contains("this.root=new ") && pb.contains("readBoolean()") {
+            catalog_index_idx = Some(idx);
+            add(Direction::ToClient, id, "CatalogIndex");
+        } else if pb.contains("this.newFurniDataHash=") {
+            add(Direction::ToClient, id, "CatalogPublished");
+        } else if pb.contains("this.productDescription=") && pb.contains("this.productName=") {
+            add(Direction::ToClient, id, "VoucherRedeemOk");
+        } else if pb.contains("this.furniLimit=") {
+            add(Direction::ToClient, id, "BuildersClubSubscriptionStatus");
+            if let Some(&(next_id, _)) = events.get(idx + 1) {
+                if get_ev_bodies(idx + 1).2.contains("this.furniCount=") {
+                    add(Direction::ToClient, next_id, "BuildersClubFurniCount");
+                }
+            }
+        } else if pb.contains("get categories()") && messenger_init_idx.is_none() {
+            messenger_init_idx = Some(idx);
+            add(Direction::ToClient, id, "MessengerInit");
+        } else if pb.contains("get req()") && pb.contains("=new ") {
+            add(Direction::ToClient, id, "NewFriendRequest");
+        } else if pb.contains("get messageText()") && pb.contains("get senderName()") {
+            add(Direction::ToClient, id, "NewConsole");
+        } else if pb.contains("get friends()") && pb.contains("get others()") {
+            add(Direction::ToClient, id, "HabboSearchResult");
+        } else if pb.contains("get relationshipStatusMap()") {
+            add(Direction::ToClient, id, "UserRelationships");
+        } else if pb.contains("get achievement()") && achievement_idx.is_none() {
+            achievement_idx = Some(idx);
+            add(Direction::ToClient, id, "Achievement");
+        }
+    }
+
+    // ---- 1b. Catalog & Builders Club incoming block anchored at CatalogIndex ----
+    if let Some(ci) = catalog_index_idx {
+        let catalog_offsets: &[(usize, &str, &str)] = &[
+            (1, "CatalogPage", "parse(e){"),
+            (2, "PurchaseError", "this.errorCode="),
+            (3, "PurchaseOK", "this.offer=new "),
+            (4, "NotEnoughBalance", "readBoolean()"),
+            (5, "GiftReceiverNotFound", "parse(e){return!0}"),
+            (6, "PurchaseNotAllowed", "this.errorCode="),
+            (9, "VoucherRedeemError", "this.errorCode="),
+            (10, "GiftWrappingConfiguration", "parse(e){"),
+            (14, "HabboClubOffers", "this.offers=[]"),
+            (17, "ProductOffer", "offer(){return"),
+            (23, "CatalogPageWithEarliestExpiry", "=new "),
+        ];
+        for &(off, name, marker) in catalog_offsets {
+            if let Some(&(id, _)) = events.get(ci + off) {
+                let (_, _, pb) = get_ev_bodies(ci + off);
+                if pb.contains(marker) {
+                    add(Direction::ToClient, id, name);
+                }
+            }
+        }
+    }
+
+    // ---- 1c. Messenger incoming block anchored at MessengerInit ----
+    if let Some(mi) = messenger_init_idx {
+        if let Some(&(id, _)) = events.get(mi + 1) {
+            add(Direction::ToClient, id, "FriendListFragment");
+        }
+        if let Some(&(id, _)) = events.get(mi + 4) {
+            add(Direction::ToClient, id, "FriendListUpdate");
+        }
+        if let Some(&(id, _)) = events.get(mi + 7) {
+            add(Direction::ToClient, id, "FriendRequests");
+        }
+        if let Some(&(id, _)) = events.get(mi + 13) {
+            let (_, _, pb) = get_ev_bodies(mi + 13);
+            if pb.contains("get messageText()") {
+                add(Direction::ToClient, id, "RoomInvite");
+            }
+        }
+    }
+
+    // ---- 1d. Trading incoming block immediately after Achievement ----
+    if let Some(ac) = achievement_idx {
+        let trading_names = [
+            "TradingYouAreNotAllowed",
+            "TradingOtherNotAllowed",
+            "TradingOpen",
+            "TradingAlreadyOpen",
+            "TradingNotOpen",
+            "TradingNoSuchItem",
+            "TradingItemList",
+            "TradingAccept",
+            "TradingClose",
+            "TradingConfirmation",
+            "TradingCompleted",
+        ];
+        if events
+            .get(ac + 1)
+            .is_some_and(|_| get_ev_bodies(ac + 1).0.contains("constructor(e,r="))
+        {
+            for (i, &name) in trading_names.iter().enumerate() {
+                if let Some(&(id, _)) = events.get(ac + 1 + i) {
+                    if get_ev_bodies(ac + 1 + i).0.contains("constructor(e,r=") {
+                        add(Direction::ToClient, id, name);
+                    }
+                }
+            }
         }
     }
 
@@ -790,6 +905,8 @@ pub fn extract_packet_info(script: &str) -> Option<PacketInfoManager> {
     let mut move_obj_idx = None;
     let mut dance_idx = None;
     let mut bg_color_idx = None;
+    let mut bc_place_room_idx = None;
+    let mut add_items_trade_idx = None;
     for (idx, &(id, _)) in composers.iter().enumerate() {
         let cb = get_cmp_body(idx);
         if cb.contains("this._data.push(e),this._data.push(r?1:0),this._data.push(t?1:0)") {
@@ -815,7 +932,172 @@ pub fn extract_packet_info(script: &str) -> Option<PacketInfoManager> {
             add(Direction::ToServer, id, "SetRoomBackgroundColorData");
         } else if cb.contains("this._type=r||\"\",this._action=t||\"\"") {
             add(Direction::ToServer, id, "EventLog");
+        } else if cb.contains("constructor(e,r,t,i,s,o,d=!1){this._data=[e,r,t,i|0,s|0,o|0,d]}") {
+            bc_place_room_idx = Some(idx);
+            add(Direction::ToServer, id, "BuildersClubPlaceRoomItem");
+        } else if cb.contains("this._data.push(r),this._data.push(e)}") {
+            add(Direction::ToServer, id, "UpdateFigureData");
+        } else if cb.contains("constructor(e,r=!0){this._data.push(e),this._data.push(r)}") {
+            add(Direction::ToServer, id, "GetExtendedProfile");
+        } else if cb.contains("this._data.push(e.length);for(let r of e)this._data.push(r)")
+            && add_items_trade_idx.is_none()
+            && idx >= 4
+            && get_cmp_body(idx - 4).contains("getMessageArray(){return[]}")
+        {
+            add_items_trade_idx = Some(idx);
+            add(Direction::ToServer, id, "AddItemsToTrade");
         }
+    }
+
+    // Builders Club composers block
+    if let Some(bc) = bc_place_room_idx {
+        if let Some(&(id, _)) = composers.get(bc + 1) {
+            if get_cmp_body(bc + 1).contains("constructor(e,r,t,i,s=!1){this._data=[e,r,t,i,s]}") {
+                add(Direction::ToServer, id, "BuildersClubPlaceWallItem");
+            }
+        }
+        if let Some(&(id, _)) = composers.get(bc + 2) {
+            if get_cmp_body(bc + 2).contains("getMessageArray(){return[]}") {
+                add(Direction::ToServer, id, "BuildersClubQueryFurniCount");
+            }
+        }
+    }
+
+    // Catalog composers anchored by `getProductData(e)` right after `this.send(new <GetCatalogPage>(e,r,t))`
+    let mut gp_search = 0usize;
+    while let Some(rel) = script[gp_search..].find("}getProductData(e){") {
+        let gp_pos = gp_search + rel;
+        let start = gp_pos.saturating_sub(140);
+        let seg = &script[start..gp_pos];
+        if let Some(p) = seg.rfind("this.send(new ") {
+            let cstart = p + "this.send(new ".len();
+            if let Some((cls, _)) = read_ident_at(seg.as_bytes(), cstart) {
+                if let Some(&(cp_idx, cp_id)) = cmp_by_cls.get(cls) {
+                    add(Direction::ToServer, cp_id, "GetCatalogPage");
+                    if cp_idx >= 1 && get_cmp_body(cp_idx - 1).contains("this._data=[e]") {
+                        add(
+                            Direction::ToServer,
+                            composers[cp_idx - 1].0,
+                            "GetCatalogIndex",
+                        );
+                    }
+                    if cp_idx >= 6 && get_cmp_body(cp_idx - 6).contains("constructor(e,r,t,i){") {
+                        add(
+                            Direction::ToServer,
+                            composers[cp_idx - 6].0,
+                            "PurchaseFromCatalog",
+                        );
+                    }
+                    if cp_idx >= 5
+                        && get_cmp_body(cp_idx - 5).contains("constructor(e,r,t,i,s,o,d,c,f){")
+                    {
+                        add(
+                            Direction::ToServer,
+                            composers[cp_idx - 5].0,
+                            "PurchaseFromCatalogAsGift",
+                        );
+                    }
+                    if cp_idx >= 4
+                        && get_cmp_body(cp_idx - 4).contains("getMessageArray(){return[]}")
+                    {
+                        add(
+                            Direction::ToServer,
+                            composers[cp_idx - 4].0,
+                            "GetGiftWrappingConfiguration",
+                        );
+                    }
+                    if cp_idx >= 3
+                        && get_cmp_body(cp_idx - 3).contains("getMessageArray(){return[]}")
+                    {
+                        add(Direction::ToServer, composers[cp_idx - 3].0, "GetClubGift");
+                    }
+                    if cp_idx >= 2 && get_cmp_body(cp_idx - 2).contains("constructor(e){") {
+                        add(
+                            Direction::ToServer,
+                            composers[cp_idx - 2].0,
+                            "SelectClubGift",
+                        );
+                    }
+                    if let Some(&(id, _)) = composers.get(cp_idx + 1) {
+                        if get_cmp_body(cp_idx + 1).contains("constructor(e){") {
+                            add(Direction::ToServer, id, "RedeemVoucher");
+                        }
+                    }
+                    if let Some(&(id, _)) = composers.get(cp_idx + 3) {
+                        if get_cmp_body(cp_idx + 3).contains("this._data=[e]") {
+                            add(Direction::ToServer, id, "GetClubOffers");
+                        }
+                    }
+                    if let Some(&(id, _)) = composers.get(cp_idx + 4) {
+                        if get_cmp_body(cp_idx + 4).contains("this._data=[e]") {
+                            add(Direction::ToServer, id, "GetProductOffer");
+                        }
+                    }
+                    if let Some(&(id, _)) = composers.get(cp_idx + 5) {
+                        if get_cmp_body(cp_idx + 5).contains("getMessageArray(){return[]}") {
+                            add(Direction::ToServer, id, "GetBundleDiscountRuleset");
+                        }
+                    }
+                    if let Some(&(id, _)) = composers.get(cp_idx + 16) {
+                        if get_cmp_body(cp_idx + 16).contains("constructor(e){") {
+                            add(Direction::ToServer, id, "GetCatalogPageWithEarliestExpiry");
+                        }
+                    }
+                    break;
+                }
+            }
+        }
+        gp_search = gp_pos + "}getProductData(e){".len();
+    }
+
+    // Trading composers block around AddItemsToTrade
+    if let Some(tr) = add_items_trade_idx {
+        if tr >= 4 && get_cmp_body(tr - 4).contains("getMessageArray(){return[]}") {
+            add(Direction::ToServer, composers[tr - 4].0, "AcceptTrading");
+        }
+        if tr >= 3 && get_cmp_body(tr - 3).contains("getMessageArray(){return[]}") {
+            add(Direction::ToServer, composers[tr - 3].0, "CloseTrading");
+        }
+        if tr >= 2 && get_cmp_body(tr - 2).contains("constructor(e){") {
+            add(Direction::ToServer, composers[tr - 2].0, "OpenTrading");
+        }
+        if tr >= 1 && get_cmp_body(tr - 1).contains("constructor(e){") {
+            add(Direction::ToServer, composers[tr - 1].0, "AddItemToTrade");
+        }
+        if let Some(&(id, _)) = composers.get(tr + 1) {
+            if get_cmp_body(tr + 1).contains("getMessageArray(){return[]}") {
+                add(Direction::ToServer, id, "ConfirmAcceptTrading");
+            }
+        }
+        if let Some(&(id, _)) = composers.get(tr + 2) {
+            if get_cmp_body(tr + 2).contains("getMessageArray(){return[]}") {
+                add(Direction::ToServer, id, "UnacceptTrading");
+            }
+        }
+        if let Some(&(id, _)) = composers.get(tr + 3) {
+            if get_cmp_body(tr + 3).contains("constructor(e){") {
+                add(Direction::ToServer, id, "RemoveItemFromTrade");
+            }
+        }
+    }
+
+    // Messenger composers block (CMP[8..22] verified by constructor signatures)
+    if composers.len() >= 23
+        && get_cmp_body(8).contains("getMessageArray(){return[]}")
+        && get_cmp_body(9).contains("getMessageArray(){return[]}")
+        && get_cmp_body(10).contains("this._array=[e,r,t]")
+    {
+        add(Direction::ToServer, composers[8].0, "MessengerInit");
+        add(Direction::ToServer, composers[9].0, "GetFriendRequests");
+        add(Direction::ToServer, composers[10].0, "SendMsg");
+        add(Direction::ToServer, composers[12].0, "AcceptFriend");
+        add(Direction::ToServer, composers[13].0, "DeclineFriend");
+        add(Direction::ToServer, composers[14].0, "FollowFriend");
+        add(Direction::ToServer, composers[15].0, "RemoveFriend");
+        add(Direction::ToServer, composers[16].0, "HabboSearch");
+        add(Direction::ToServer, composers[19].0, "RequestFriend");
+        add(Direction::ToServer, composers[21].0, "SendRoomInvite");
+        add(Direction::ToServer, composers[22].0, "FindNewFriends");
     }
 
     if let Some(c) = chat_cmp_idx {
@@ -937,6 +1219,41 @@ pub fn extract_packet_info(script: &str) -> Option<PacketInfoManager> {
         }
         if let Some(&(id, _)) = composers.get(d + 6) {
             add(Direction::ToServer, id, "ChangePosture");
+        }
+        if let Some(&(id, _)) = composers.get(d + 7) {
+            add(Direction::ToServer, id, "CreditFurniRedeem");
+        }
+        if let Some(&(id, _)) = composers.get(d + 8) {
+            add(Direction::ToServer, id, "SpinWheelOfFortune");
+        }
+        if let Some(&(id, _)) = composers.get(d + 9) {
+            add(Direction::ToServer, id, "DiceOff");
+        }
+        if let Some(&(id, _)) = composers.get(d + 10) {
+            add(Direction::ToServer, id, "ThrowDice");
+        }
+    }
+    if let Some(bg) = bg_color_idx {
+        if bg >= 15 && get_cmp_body(bg - 15).contains("constructor(e){") {
+            add(
+                Direction::ToServer,
+                composers[bg - 15].0,
+                "RoomDimmerGetPresets",
+            );
+        }
+        if bg >= 14 && get_cmp_body(bg - 14).contains("constructor(e,r,t,i,s,o){") {
+            add(
+                Direction::ToServer,
+                composers[bg - 14].0,
+                "RoomDimmerSavePreset",
+            );
+        }
+        if bg >= 13 && get_cmp_body(bg - 13).contains("constructor(e){") {
+            add(
+                Direction::ToServer,
+                composers[bg - 13].0,
+                "RoomDimmerChangeState",
+            );
         }
     }
 
@@ -1598,7 +1915,67 @@ class HabboMessages{constructor(){
                     .map(|p| p.header),
                 Some(3675)
             );
-            assert!(real_info.entries().len() >= 85);
+            assert_eq!(
+                real_info
+                    .by_name(Direction::ToClient, "CatalogIndex")
+                    .map(|p| p.header),
+                Some(44)
+            );
+            assert_eq!(
+                real_info
+                    .by_name(Direction::ToClient, "CatalogPage")
+                    .map(|p| p.header),
+                Some(1750)
+            );
+            assert_eq!(
+                real_info
+                    .by_name(Direction::ToClient, "BuildersClubSubscriptionStatus")
+                    .map(|p| p.header),
+                Some(2769)
+            );
+            assert_eq!(
+                real_info
+                    .by_name(Direction::ToClient, "BuildersClubFurniCount")
+                    .map(|p| p.header),
+                Some(1083)
+            );
+            assert_eq!(
+                real_info
+                    .by_name(Direction::ToServer, "GetCatalogIndex")
+                    .map(|p| p.header),
+                Some(2142)
+            );
+            assert_eq!(
+                real_info
+                    .by_name(Direction::ToServer, "GetCatalogPage")
+                    .map(|p| p.header),
+                Some(2492)
+            );
+            assert_eq!(
+                real_info
+                    .by_name(Direction::ToServer, "BuildersClubPlaceRoomItem")
+                    .map(|p| p.header),
+                Some(2265)
+            );
+            assert_eq!(
+                real_info
+                    .by_name(Direction::ToServer, "BuildersClubPlaceWallItem")
+                    .map(|p| p.header),
+                Some(478)
+            );
+            assert_eq!(
+                real_info
+                    .by_name(Direction::ToServer, "ThrowDice")
+                    .map(|p| p.header),
+                Some(445)
+            );
+            assert_eq!(
+                real_info
+                    .by_name(Direction::ToServer, "DiceOff")
+                    .map(|p| p.header),
+                Some(3599)
+            );
+            assert!(real_info.entries().len() >= 180);
         }
     }
 }

@@ -1216,7 +1216,7 @@ impl WebSocketHandler for Handler {
             return;
         };
         let mut stopping = peer.stop.subscribe();
-        let mut tick = tokio::time::interval(Duration::from_millis(20));
+        let mut tick = tokio::time::interval(Duration::from_millis(5));
         let mut decoder = FrameDecoder::default();
         let mut decided = false;
         let is_city_host = uri.host().is_some_and(crate::nitro::is_habbocity_host);
@@ -1230,7 +1230,15 @@ impl WebSocketHandler for Handler {
                     _=tick.tick(), if direction==Direction::ToServer&&peer.ready.load(Ordering::Acquire)=>{
                         if let Some(host)=&self.0.options.extensions{if let Some(epoch)=*peer.extension_session.lock().map_err(|_|io::Error::other("Nitro extension session lock poisoned"))?{host.forward_owned_injections(epoch,|direction,packet|peer.enqueue_retaining(direction,packet))?;}}
                     },
-                    packet=injections.recv()=>{let Some(packet)=packet else{break;};peer.queued.fetch_sub(packet.bytes().len(),Ordering::AcqRel);let mut modifier=peer.modifier.lock().await;if let Some(packet)=self.0.packet_for_revision(direction,packet,true,peer.revision()).await?{let bytes=modifier.encode(direction,packet.bytes().to_vec())?;sink.send(WsMessage::Binary(bytes.into())).await.map_err(io::Error::other)?;}},
+                    packet=injections.recv()=>{
+                        let Some(packet)=packet else{break;};
+                        peer.queued.fetch_sub(packet.bytes().len(),Ordering::AcqRel);
+                        if let Some(packet)=self.0.packet_for_revision(direction,packet,true,peer.revision()).await?{
+                            let mut modifier=peer.modifier.lock().await;
+                            let bytes=modifier.encode(direction,packet.bytes().to_vec())?;
+                            sink.send(WsMessage::Binary(bytes.into())).await.map_err(io::Error::other)?;
+                        }
+                    },
                     message=stream.next()=>{
                         let Some(message)=message else{break;};let message=message.map_err(io::Error::other)?;
                         if let WsMessage::Binary(bytes)=message {
@@ -1285,13 +1293,54 @@ impl WebSocketHandler for Handler {
                             if peer.active.load(Ordering::Acquire){
                                 while !peer.ready.load(Ordering::Acquire)&&!peer.closed.load(Ordering::Acquire){let notified=peer.notify.notified();if peer.ready.load(Ordering::Acquire)||peer.closed.load(Ordering::Acquire){break;}notified.await;}
                                 if peer.closed.load(Ordering::Acquire){break;}
-                                let mut modifier=peer.modifier.lock().await;
-                                match modifier.decode(direction,bytes.to_vec())? {
-                                    Decoded::Drop=>{
-                                        let _=self.0.events.try_send(Event::Status("Classic HTML5 RC4 encryption synchronized".into()));
+                                let decoded = {
+                                    let mut modifier = peer.modifier.lock().await;
+                                    modifier.decode(direction, bytes.to_vec())?
+                                };
+                                match decoded {
+                                    Decoded::Drop => {
+                                        let _ = self.0.events.try_send(Event::Status(
+                                            "Classic HTML5 RC4 encryption synchronized".into(),
+                                        ));
                                     }
-                                    Decoded::Bypass(bytes)=>sink.send(WsMessage::Binary(bytes.into())).await.map_err(io::Error::other)?,
-                                    Decoded::PacketBytes(bytes)=>for chunk in bytes.chunks(65536){decoder.push(chunk).map_err(io::Error::other)?;while let Some(packet)=decoder.next_packet().map_err(io::Error::other)?{if is_city_host&&(7701..=7705).contains(&packet.header()){let bytes=modifier.encode(direction,packet.bytes().to_vec())?;sink.send(WsMessage::Binary(bytes.into())).await.map_err(io::Error::other)?;}else if let Some(packet)=self.0.packet_for_revision(direction,packet,false,peer.revision()).await?{let bytes=modifier.encode(direction,packet.bytes().to_vec())?;sink.send(WsMessage::Binary(bytes.into())).await.map_err(io::Error::other)?;}}},
+                                    Decoded::Bypass(bytes) => {
+                                        sink.send(WsMessage::Binary(bytes.into()))
+                                            .await
+                                            .map_err(io::Error::other)?;
+                                    }
+                                    Decoded::PacketBytes(bytes) => {
+                                        for chunk in bytes.chunks(65536) {
+                                            decoder.push(chunk).map_err(io::Error::other)?;
+                                            while let Some(packet) =
+                                                decoder.next_packet().map_err(io::Error::other)?
+                                            {
+                                                let outgoing = if is_city_host
+                                                    && (7701..=7705).contains(&packet.header())
+                                                {
+                                                    Some(packet)
+                                                } else {
+                                                    self.0
+                                                        .packet_for_revision(
+                                                            direction,
+                                                            packet,
+                                                            false,
+                                                            peer.revision(),
+                                                        )
+                                                        .await?
+                                                };
+                                                if let Some(packet) = outgoing {
+                                                    let mut modifier = peer.modifier.lock().await;
+                                                    let bytes = modifier.encode(
+                                                        direction,
+                                                        packet.bytes().to_vec(),
+                                                    )?;
+                                                    sink.send(WsMessage::Binary(bytes.into()))
+                                                        .await
+                                                        .map_err(io::Error::other)?;
+                                                }
+                                            }
+                                        }
+                                    }
                                 }
                             }else{sink.send(WsMessage::Binary(bytes)).await.map_err(io::Error::other)?;}
                         }else{let close=message.is_close();sink.send(message).await.map_err(io::Error::other)?;if close{break;}}
