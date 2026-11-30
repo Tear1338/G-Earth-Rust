@@ -528,7 +528,10 @@ mod sockets {
                 )
             };
             if written as usize != size {
-                return Err(io::Error::other("cannot inspect macOS socket descriptor"));
+                // Another thread in the target process may close a socket descriptor between
+                // `file_descriptors(pid)` and `proc_pidfdinfo`; skip transient FDs instead of
+                // aborting the entire PID scan.
+                continue;
             }
             if socket_endpoints(&info) == Some((local, remote)) {
                 return Ok(true);

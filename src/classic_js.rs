@@ -554,6 +554,19 @@ pub fn extract_packet_info(script: &str) -> Option<PacketInfoManager> {
                     add(Direction::ToClient, next_id, "BuildersClubFurniCount");
                 }
             }
+            if let Some(&(warn_id, _)) = events.get(idx + 2) {
+                let (_, _, wpb) = get_ev_bodies(idx + 2);
+                if wpb.contains("get x()") && wpb.contains("get direction()") {
+                    add(Direction::ToClient, warn_id, "BuildersClubPlacementWarning");
+                }
+            }
+        } else if pb.contains("case 0:")
+            && pb.contains("case 1:")
+            && pb.contains("case 2:")
+            && pb.contains("case 3:")
+            && pb.contains("this.flush()")
+        {
+            add(Direction::ToClient, id, "WiredMovements");
         } else if pb.contains("get categories()") && messenger_init_idx.is_none() {
             messenger_init_idx = Some(idx);
             add(Direction::ToClient, id, "MessengerInit");
@@ -1123,6 +1136,89 @@ pub fn extract_packet_info(script: &str) -> Option<PacketInfoManager> {
                     add(Direction::ToClient, id, "WiredFurniVariable");
                 }
             }
+            // Modern Wired events anchored right after WiredFurniSelector / WiredFurniVariable
+            if let Some(&(id, _)) = events.get(sel + 3) {
+                if get_ev_bodies(sel + 3).2.contains("=new ") {
+                    add(Direction::ToClient, id, "WiredRoomStats");
+                }
+            }
+            if let Some(&(id, _)) = events.get(sel + 4) {
+                if get_ev_bodies(sel + 4).2.contains("get errors()") {
+                    add(Direction::ToClient, id, "WiredErrorLogs");
+                }
+            }
+            if let Some(&(id, _)) = events.get(sel + 5) {
+                if get_ev_bodies(sel + 5).2.contains("=new ") {
+                    add(Direction::ToClient, id, "WiredAllVariableHolders");
+                }
+            }
+            if let Some(&(id, _)) = events.get(sel + 6) {
+                if get_ev_bodies(sel + 6).2.contains("this._data=new ") {
+                    add(Direction::ToClient, id, "WiredVariablesForObject");
+                }
+            }
+            if let Some(&(id, _)) = events.get(sel + 8) {
+                if get_ev_bodies(sel + 8).2.contains("=\"\";flush()") {
+                    add(Direction::ToClient, id, "WiredRoomSettings");
+                }
+            }
+            if let Some(&(id, _)) = events.get(sel + 9) {
+                if get_ev_bodies(sel + 9).2.matches("e.readBoolean()").count() == 2 {
+                    add(Direction::ToClient, id, "WiredPermissions");
+                }
+            }
+            if let Some(&(id, _)) = events.get(sel + 10) {
+                if get_ev_bodies(sel + 10).2.contains("_hash=0;") {
+                    add(Direction::ToClient, id, "WiredAllVariablesHash");
+                }
+            }
+            if let Some(&(id, _)) = events.get(sel + 11) {
+                let (_, _, pb) = get_ev_bodies(sel + 11);
+                if pb.contains("e.readBoolean()") && pb.contains("for(let ") {
+                    add(Direction::ToClient, id, "WiredAllVariablesDiffs");
+                }
+            }
+            if let Some(&(id, _)) = events.get(sel + 32) {
+                if get_ev_bodies(sel + 32).2.contains("get logs()") {
+                    add(Direction::ToClient, id, "WiredRoomLogs");
+                }
+            }
+            if let Some(&(id, _)) = events.get(sel + 34) {
+                if get_ev_bodies(sel + 34).2.contains("parse(e){") {
+                    add(Direction::ToClient, id, "WiredOpenContract");
+                }
+            }
+            if let Some(&(id, _)) = events.get(sel + 35) {
+                if get_ev_bodies(sel + 35).2.contains("static ") {
+                    add(Direction::ToClient, id, "WiredContractUpdateResult");
+                }
+            }
+            if let Some(&(id, _)) = events.get(sel + 36) {
+                if get_ev_bodies(sel + 36).2.contains("e.readBoolean()") {
+                    add(Direction::ToClient, id, "WiredContractContents");
+                }
+            }
+            if let Some(&(id, _)) = events.get(sel + 44) {
+                if get_ev_bodies(sel + 44).2.contains("let r=e.readBoolean()") {
+                    add(Direction::ToClient, id, "FurnitureLabelsAndRegions");
+                }
+            }
+            if let Some(&(id, _)) = events.get(sel + 45) {
+                if get_ev_bodies(sel + 45).2.contains("for(let ") {
+                    add(Direction::ToClient, id, "FurnitureLabelsAndRegionsUpdate");
+                }
+            }
+            if let Some(&(id, _)) = events.get(sel + 46) {
+                let (_, _, pb) = get_ev_bodies(sel + 46);
+                if pb.contains("=\"0\",") && pb.contains("=!1,") {
+                    add(Direction::ToClient, id, "WiredLinkConfiguration");
+                }
+            }
+            if let Some(&(id, _)) = events.get(sel + 50) {
+                if get_ev_bodies(sel + 50).2.contains("parse(e){") {
+                    add(Direction::ToClient, id, "WiredLinkConfigurationInvalidated");
+                }
+            }
         }
         if let Some(cond) = cond_ev_idx {
             if let Some(&(id, _)) = events.get(cond + 1) {
@@ -1157,6 +1253,7 @@ pub fn extract_packet_info(script: &str) -> Option<PacketInfoManager> {
             "UpdateVariable",
         ];
         let mut trig_cmp_idx = None;
+        let mut update_var_idx = None;
         for (slot, cmp_cls) in wired_cmps.iter().enumerate() {
             if let Some(&(idx, id)) = cmp_by_cls.get(cmp_cls) {
                 add(Direction::ToServer, id, cmp_names[slot]);
@@ -1166,6 +1263,8 @@ pub fn extract_packet_info(script: &str) -> Option<PacketInfoManager> {
                     trig_cmp_idx = Some(trig_cmp_idx.map_or(idx, |m: usize| m.max(idx)));
                 } else if slot < 2 {
                     trig_cmp_idx = Some(trig_cmp_idx.map_or(idx, |m: usize| m.max(idx)));
+                } else if slot == 5 {
+                    update_var_idx = Some(idx);
                 }
             }
         }
@@ -1180,6 +1279,73 @@ pub fn extract_packet_info(script: &str) -> Option<PacketInfoManager> {
                 let cb = get_cmp_body(after_wired + 2);
                 if cb.contains("constructor(e){this._data.push(e)}") {
                     add(Direction::ToServer, id, "ApplySnapshot");
+                }
+            }
+        }
+        if let Some(uv) = update_var_idx {
+            if let Some(&(id, _)) = composers.get(uv + 2) {
+                if get_cmp_body(uv + 2).contains("getMessageArray(){return[]}") {
+                    add(Direction::ToServer, id, "WiredGetRoomStats");
+                }
+            }
+            if let Some(&(id, _)) = composers.get(uv + 3) {
+                if get_cmp_body(uv + 3).contains("getMessageArray(){return[]}") {
+                    add(Direction::ToServer, id, "WiredGetErrorLogs");
+                }
+            }
+            if let Some(&(id, _)) = composers.get(uv + 4) {
+                if get_cmp_body(uv + 4).contains("constructor(e){this._data.push(e)}") {
+                    add(Direction::ToServer, id, "WiredGetAllVariableHolders");
+                }
+            }
+            if let Some(&(id, _)) = composers.get(uv + 5) {
+                if get_cmp_body(uv + 5).contains("constructor(e,r){this._data.push(e)") {
+                    add(Direction::ToServer, id, "WiredGetVariablesForObject");
+                }
+            }
+            if let Some(&(id, _)) = composers.get(uv + 6) {
+                if get_cmp_body(uv + 6).contains("static ") {
+                    add(Direction::ToServer, id, "WiredSetObjectVariableValue");
+                }
+            }
+            if let Some(&(id, _)) = composers.get(uv + 7) {
+                if get_cmp_body(uv + 7).contains("constructor(e,r,t){") {
+                    add(Direction::ToServer, id, "WiredSetRoomSettings");
+                }
+            }
+            if let Some(&(id, _)) = composers.get(uv + 9) {
+                if get_cmp_body(uv + 9).contains("getMessageArray(){return[]}") {
+                    add(Direction::ToServer, id, "WiredClearErrorLogs");
+                }
+            }
+            if let Some(&(id, _)) = composers.get(uv + 11) {
+                if get_cmp_body(uv + 11).contains("getMessageArray(){return[]}") {
+                    add(Direction::ToServer, id, "WiredGetRoomSettings");
+                }
+            }
+            if let Some(&(id, _)) = composers.get(uv + 12) {
+                if get_cmp_body(uv + 12).contains("getMessageArray(){return[]}") {
+                    add(Direction::ToServer, id, "WiredGetAllVariablesHash");
+                }
+            }
+            if let Some(&(id, _)) = composers.get(uv + 13) {
+                if get_cmp_body(uv + 13).contains("for(let[r,t]of e)") {
+                    add(Direction::ToServer, id, "WiredGetAllVariablesDiffs");
+                }
+            }
+            if let Some(&(id, _)) = composers.get(uv + 47) {
+                if get_cmp_body(uv + 47).contains("constructor(e){this._data.push(e)}") {
+                    add(Direction::ToServer, id, "WiredOpenContract");
+                }
+            }
+            if let Some(&(id, _)) = composers.get(uv + 48) {
+                if get_cmp_body(uv + 48).contains("constructor(e){this._data=e}") {
+                    add(Direction::ToServer, id, "WiredUpdateContract");
+                }
+            }
+            if let Some(&(id, _)) = composers.get(uv + 51) {
+                if get_cmp_body(uv + 51).contains("constructor(e,r,t){this._array=[e|0,r,t]}") {
+                    add(Direction::ToServer, id, "WiredLinkSaveConfiguration");
                 }
             }
         }
@@ -2806,7 +2972,139 @@ class HabboMessages{constructor(){
                     .map(|p| p.header),
                 Some(2678)
             );
-            assert!(named_count >= 300);
+            assert_eq!(
+                real_info
+                    .by_name(Direction::ToClient, "WiredPermissions")
+                    .map(|p| p.header),
+                Some(988)
+            );
+            assert_eq!(
+                real_info
+                    .by_name(Direction::ToClient, "WiredRoomSettings")
+                    .map(|p| p.header),
+                Some(1766)
+            );
+            assert_eq!(
+                real_info
+                    .by_name(Direction::ToClient, "WiredAllVariablesHash")
+                    .map(|p| p.header),
+                Some(3542)
+            );
+            assert_eq!(
+                real_info
+                    .by_name(Direction::ToClient, "WiredAllVariablesDiffs")
+                    .map(|p| p.header),
+                Some(46)
+            );
+            assert_eq!(
+                real_info
+                    .by_name(Direction::ToClient, "WiredAllVariableHolders")
+                    .map(|p| p.header),
+                Some(1974)
+            );
+            assert_eq!(
+                real_info
+                    .by_name(Direction::ToClient, "WiredVariablesForObject")
+                    .map(|p| p.header),
+                Some(3440)
+            );
+            assert_eq!(
+                real_info
+                    .by_name(Direction::ToClient, "WiredMovements")
+                    .map(|p| p.header),
+                Some(3756)
+            );
+            assert_eq!(
+                real_info
+                    .by_name(Direction::ToClient, "BuildersClubPlacementWarning")
+                    .map(|p| p.header),
+                Some(2162)
+            );
+            assert_eq!(
+                real_info
+                    .by_name(Direction::ToClient, "WiredOpenContract")
+                    .map(|p| p.header),
+                Some(3122)
+            );
+            assert_eq!(
+                real_info
+                    .by_name(Direction::ToClient, "WiredContractContents")
+                    .map(|p| p.header),
+                Some(1681)
+            );
+            assert_eq!(
+                real_info
+                    .by_name(Direction::ToClient, "FurnitureLabelsAndRegions")
+                    .map(|p| p.header),
+                Some(396)
+            );
+            assert_eq!(
+                real_info
+                    .by_name(Direction::ToClient, "FurnitureLabelsAndRegionsUpdate")
+                    .map(|p| p.header),
+                Some(51)
+            );
+            assert_eq!(
+                real_info
+                    .by_name(Direction::ToClient, "WiredLinkConfiguration")
+                    .map(|p| p.header),
+                Some(2498)
+            );
+            assert_eq!(
+                real_info
+                    .by_name(Direction::ToServer, "WiredGetRoomSettings")
+                    .map(|p| p.header),
+                Some(2473)
+            );
+            assert_eq!(
+                real_info
+                    .by_name(Direction::ToServer, "WiredSetRoomSettings")
+                    .map(|p| p.header),
+                Some(1659)
+            );
+            assert_eq!(
+                real_info
+                    .by_name(Direction::ToServer, "WiredGetAllVariablesDiffs")
+                    .map(|p| p.header),
+                Some(2125)
+            );
+            assert_eq!(
+                real_info
+                    .by_name(Direction::ToServer, "WiredGetAllVariableHolders")
+                    .map(|p| p.header),
+                Some(3162)
+            );
+            assert_eq!(
+                real_info
+                    .by_name(Direction::ToServer, "WiredGetVariablesForObject")
+                    .map(|p| p.header),
+                Some(3182)
+            );
+            assert_eq!(
+                real_info
+                    .by_name(Direction::ToServer, "WiredSetObjectVariableValue")
+                    .map(|p| p.header),
+                Some(3925)
+            );
+            assert_eq!(
+                real_info
+                    .by_name(Direction::ToServer, "WiredOpenContract")
+                    .map(|p| p.header),
+                Some(891)
+            );
+            assert_eq!(
+                real_info
+                    .by_name(Direction::ToServer, "WiredUpdateContract")
+                    .map(|p| p.header),
+                Some(3473)
+            );
+            assert_eq!(
+                real_info
+                    .by_name(Direction::ToServer, "WiredLinkSaveConfiguration")
+                    .map(|p| p.header),
+                Some(2653)
+            );
+            assert!(named_count >= 340);
             assert!(real_info.entries().len() >= 1200);
         }
     }
