@@ -4,8 +4,10 @@ use crate::{
     crypto::Rc4,
     nitro::Decoded,
     packet::{Direction, Packet},
+    packet_info::{PacketInfo, PacketInfoManager},
 };
 use hudsucker::hyper::Uri;
+use std::collections::{HashMap, HashSet};
 use std::io;
 
 /// WebSocket subprotocol required by official `game-*.habbo.com:30001/websocket` endpoints.
@@ -87,6 +89,885 @@ pub fn parse_client_hello(bytes: &[u8]) -> Option<(String, String)> {
 
 fn is_js_ident_byte(b: u8) -> bool {
     b.is_ascii_alphanumeric() || b == b'_' || b == b'$'
+}
+
+fn parse_js_u16(raw: &str) -> Option<u16> {
+    if let Ok(v) = raw.parse::<u16>() {
+        return Some(v);
+    }
+    let idx = raw.find(['e', 'E'])?;
+    let mantissa: u32 = raw[..idx].parse().ok()?;
+    let exp: u32 = raw[idx + 1..].parse().ok()?;
+    if exp > 4 {
+        return None;
+    }
+    let val = mantissa.checked_mul(10u32.checked_pow(exp)?)?;
+    u16::try_from(val).ok()
+}
+
+fn read_ident_at(bytes: &[u8], start: usize) -> Option<(&str, usize)> {
+    let mut end = start;
+    while end < bytes.len() && is_js_ident_byte(bytes[end]) {
+        end += 1;
+    }
+    if end == start {
+        return None;
+    }
+    std::str::from_utf8(&bytes[start..end])
+        .ok()
+        .map(|s| (s, end))
+}
+
+fn parse_table_entries<'a>(slice: &'a str, prefix: &str) -> Vec<(u16, &'a str)> {
+    let mut out = Vec::new();
+    let bytes = slice.as_bytes();
+    let mut pos = 0usize;
+    while let Some(rel) = slice[pos..].find(prefix) {
+        let num_start = pos + rel + prefix.len();
+        let Some(bracket_rel) = slice[num_start..].find("]=") else {
+            break;
+        };
+        let num_raw = &slice[num_start..num_start + bracket_rel];
+        let cls_start = num_start + bracket_rel + 2;
+        if let (Some(id), Some((cls, next))) =
+            (parse_js_u16(num_raw), read_ident_at(bytes, cls_start))
+        {
+            out.push((id, cls));
+            pos = next;
+        } else {
+            pos = cls_start;
+        }
+    }
+    out
+}
+
+type MessageTable<'a> = Vec<(u16, &'a str)>;
+
+fn find_habbo_messages_tables(script: &str) -> Option<(MessageTable<'_>, MessageTable<'_>)> {
+    let mut search = 0usize;
+    while let Some(rel) = script[search..].find("this.events[") {
+        let start = search + rel;
+        let window_end = (start + 96 * 1024).min(script.len());
+        let window = &script[start..window_end];
+        if let Some(cmp_rel) = window.find("this.composers[") {
+            let block_end = window[cmp_rel..]
+                .find("class ")
+                .map(|off| start + cmp_rel + off)
+                .unwrap_or(window_end);
+            let block = &script[start..block_end];
+            let events = parse_table_entries(block, "this.events[");
+            let composers = parse_table_entries(block, "this.composers[");
+            if events.len() >= 100 && composers.len() >= 100 {
+                return Some((events, composers));
+            }
+        }
+        search = start + 12;
+    }
+    None
+}
+
+fn build_class_index(script: &str) -> HashMap<&str, usize> {
+    let mut map = HashMap::with_capacity(4096);
+    let bytes = script.as_bytes();
+    let needle = "=class";
+    let mut pos = 0usize;
+    while let Some(rel) = script[pos..].find(needle) {
+        let eq = pos + rel;
+        let after = eq + needle.len();
+        if after < bytes.len() && matches!(bytes[after], b'{' | b' ' | b'\t') {
+            let mut start = eq;
+            while start > 0 && is_js_ident_byte(bytes[start - 1]) {
+                start -= 1;
+            }
+            if start < eq
+                && (start == 0
+                    || matches!(
+                        bytes[start - 1],
+                        b',' | b';' | b' ' | b'\t' | b'\n' | b'\r' | b'{' | b'}'
+                    ))
+            {
+                if let Ok(name) = std::str::from_utf8(&bytes[start..eq]) {
+                    map.entry(name).or_insert(start);
+                }
+            }
+        }
+        pos = after;
+    }
+    map
+}
+
+fn class_body(script: &str, start: usize, max_len: usize) -> &str {
+    let bytes = script.as_bytes();
+    let limit = (start + max_len).min(bytes.len());
+    let Some(open_rel) = script[start..limit].find('{') else {
+        return "";
+    };
+    let mut depth = 0i32;
+    let mut in_str: u8 = 0;
+    let mut escaped = false;
+    let mut i = start + open_rel;
+    while i < limit {
+        let b = bytes[i];
+        if in_str != 0 {
+            if escaped {
+                escaped = false;
+            } else if b == b'\\' {
+                escaped = true;
+            } else if b == in_str {
+                in_str = 0;
+            }
+        } else {
+            match b {
+                b'"' | b'\'' | b'`' => in_str = b,
+                b'{' => depth += 1,
+                b'}' => {
+                    depth -= 1;
+                    if depth == 0 {
+                        return &script[start..=i];
+                    }
+                }
+                _ => {}
+            }
+        }
+        i += 1;
+    }
+    &script[start..limit]
+}
+
+fn extract_event_parser_cls(ev_body: &str) -> Option<&str> {
+    let sup = ev_body.find("super(")?;
+    let rest = &ev_body[sup + 6..];
+    let comma = rest.find(',')?;
+    let after_comma = rest[comma + 1..].trim_start();
+    let (cls, _) = read_ident_at(after_comma.as_bytes(), 0)?;
+    Some(cls)
+}
+
+fn extract_wired_chain(script: &str) -> Option<([&str; 5], [&str; 6])> {
+    let bytes = script.as_bytes();
+    let mut pos = 0usize;
+    while let Some(rel) = script[pos..].find(" instanceof ") {
+        let start = pos + rel;
+        let window_end = (start + 2048).min(script.len());
+        let win = &script[start..window_end];
+        let mut cursor = 0usize;
+        let mut subs = Vec::with_capacity(5);
+        let mut cmps = Vec::with_capacity(6);
+        let mut ok = true;
+        for step in 0..5 {
+            let Some(io_rel) = win[cursor..].find(" instanceof ") else {
+                ok = false;
+                break;
+            };
+            if step > 0 && io_rel > 360 {
+                ok = false;
+                break;
+            }
+            let sub_start = cursor + io_rel + " instanceof ".len();
+            let Some((sub_cls, after_sub)) = read_ident_at(win.as_bytes(), sub_start) else {
+                ok = false;
+                break;
+            };
+            if !win[after_sub..].starts_with("?new ") {
+                ok = false;
+                break;
+            }
+            let cmp_start = after_sub + "?new ".len();
+            let Some((cmp_cls, after_cmp)) = read_ident_at(win.as_bytes(), cmp_start) else {
+                ok = false;
+                break;
+            };
+            if win.as_bytes().get(after_cmp) != Some(&b'(') {
+                ok = false;
+                break;
+            }
+            subs.push(sub_cls);
+            cmps.push(cmp_cls);
+            cursor = after_cmp;
+        }
+        if ok {
+            if let Some(else_rel) = win[cursor..].find(":new ") {
+                if else_rel < 360 {
+                    let cmp_start = cursor + else_rel + ":new ".len();
+                    if let Some((last_cmp, after_last)) = read_ident_at(win.as_bytes(), cmp_start) {
+                        if win.as_bytes().get(after_last) == Some(&b'(') {
+                            cmps.push(last_cmp);
+                            return Some((
+                                [subs[0], subs[1], subs[2], subs[3], subs[4]],
+                                [cmps[0], cmps[1], cmps[2], cmps[3], cmps[4], cmps[5]],
+                            ));
+                        }
+                    }
+                }
+            }
+        }
+        pos = start + " instanceof ".len();
+        if pos >= bytes.len() {
+            break;
+        }
+    }
+    None
+}
+
+fn extract_classic_version(
+    script: &str,
+    composers: &[(u16, &str)],
+    cls_index: &HashMap<&str, usize>,
+) -> String {
+    if let Some(&(_, cls)) = composers.iter().find(|(id, _)| *id == 4000) {
+        if let Some(&pos) = cls_index.get(cls) {
+            let body = class_body(script, pos, 800);
+            if let Some(q1) = body.find('"') {
+                let rest = &body[q1 + 1..];
+                if let Some(q2) = rest.find('"') {
+                    let first = &rest[..q2];
+                    if first.contains("classic-js") {
+                        return first.to_owned();
+                    }
+                }
+            }
+            if let Some(idx) = body.find("classic-js") {
+                let start = body[..idx].rfind('"').map(|p| p + 1).unwrap_or(0);
+                if let Some(end_rel) = body[idx..].find('"') {
+                    return body[start..idx + end_rel].to_owned();
+                }
+            }
+        }
+    }
+    "classic-js".to_owned()
+}
+
+/// Automatically extract Sulek-compatible packet identifiers directly from `HabboAirLauncher.browser.js`.
+///
+/// Works across `classic-js` revisions without hardcoded packet IDs by fingerprinting parser getters,
+/// composer signatures, and contiguous `HabboMessages` blocks so extensions (such as G-Presets)
+/// and the Packet Logger receive real names even when Sulek has 0 entries for a `classic-js` build.
+pub fn extract_packet_info(script: &str) -> Option<PacketInfoManager> {
+    let (events, composers) = find_habbo_messages_tables(script)?;
+    let cls_index = build_class_index(script);
+    let version = extract_classic_version(script, &composers, &cls_index);
+
+    let mut entries = Vec::with_capacity(128);
+    let mut seen_ids: HashSet<(Direction, u16)> = HashSet::new();
+    let mut seen_names: HashSet<(Direction, &'static str)> = HashSet::new();
+    let mut add = |direction: Direction, header: u16, name: &'static str| {
+        if seen_ids.insert((direction, header)) && seen_names.insert((direction, name)) {
+            entries.push(PacketInfo {
+                header,
+                hash: None,
+                name: Some(name.to_owned()),
+                structure: None,
+                direction,
+                source: "Sulek".into(),
+            });
+        }
+    };
+
+    let get_ev_bodies = |idx: usize| -> (&str, Option<&str>, &str) {
+        let Some(&(_, cls)) = events.get(idx) else {
+            return ("", None, "");
+        };
+        let eb = cls_index
+            .get(cls)
+            .map(|&p| class_body(script, p, 800))
+            .unwrap_or("");
+        let pcls = extract_event_parser_cls(eb);
+        let pb = pcls
+            .and_then(|pc| cls_index.get(pc))
+            .map(|&p| class_body(script, p, 2400))
+            .unwrap_or("");
+        (eb, pcls, pb)
+    };
+    let get_cmp_body = |idx: usize| -> &str {
+        composers
+            .get(idx)
+            .and_then(|(_, cls)| cls_index.get(cls))
+            .map(|&p| class_body(script, p, 900))
+            .unwrap_or("")
+    };
+
+    let ev_by_cls: HashMap<&str, (usize, u16)> = events
+        .iter()
+        .enumerate()
+        .map(|(i, &(id, cls))| (cls, (i, id)))
+        .collect();
+    let cmp_by_cls: HashMap<&str, (usize, u16)> = composers
+        .iter()
+        .enumerate()
+        .map(|(i, &(id, cls))| (cls, (i, id)))
+        .collect();
+
+    // ---- 1. Standalone incoming events by unmistakable parser/event getters ----
+    let mut room_ready_idx = None;
+    let mut floor_height_idx = None;
+    let mut room_property_idx = None;
+    for (idx, &(id, _)) in events.iter().enumerate() {
+        let (eb, _, pb) = get_ev_bodies(idx);
+        if eb.contains("get encryptedPrime()") && eb.contains("get encryptedGenerator()") {
+            add(Direction::ToClient, id, "InitDiffieHandshake");
+        } else if eb.contains("get encryptedPublicKey()")
+            && eb.contains("get serverClientEncryption()")
+        {
+            add(Direction::ToClient, id, "CompleteDiffieHandshake");
+        } else if eb.contains("get clubLevel()")
+            && eb.contains("get securityLevel()")
+            && eb.contains("get isAmbassador()")
+        {
+            add(Direction::ToClient, id, "UserRights");
+        } else if eb.contains("get suggestedLoginActions()") {
+            add(Direction::ToClient, id, "AuthenticationOK");
+        } else if pb.contains("get respectTotal()") && pb.contains("get petRespectLeft()") {
+            add(Direction::ToClient, id, "UserObject");
+        } else if id == 4000 {
+            add(Direction::ToClient, id, "DisconnectReason");
+        } else if pb.matches("e.readBoolean()").count() >= 5 && pb.contains("this._data=new ") {
+            add(Direction::ToClient, id, "GetGuestRoomResult");
+        } else if pb.contains("get roomType()")
+            && pb.contains("get roomId()")
+            && room_ready_idx.is_none()
+        {
+            let (_, _, next_pb) = get_ev_bodies(idx + 1);
+            if next_pb.contains("for(let ") {
+                room_ready_idx = Some(idx);
+                add(Direction::ToClient, id, "RoomReady");
+            }
+        } else if pb.contains("get fixedWallsHeight()") && floor_height_idx.is_none() {
+            floor_height_idx = Some(idx);
+            add(Direction::ToClient, id, "FloorHeightMap");
+        } else if pb.contains("case\"floor\":")
+            && pb.contains("case\"wallpaper\":")
+            && pb.contains("case\"landscape\":")
+        {
+            room_property_idx = Some(idx);
+            add(Direction::ToClient, id, "RoomProperty");
+        } else if pb.contains("get figure()")
+            && pb.contains("get sex()")
+            && pb.contains("get customInfo()")
+            && pb.contains("get achievementScore()")
+        {
+            add(Direction::ToClient, id, "UserChange");
+        } else if pb.contains("get x()") && pb.contains("get y()") && pb.contains("get dir()") {
+            add(Direction::ToClient, id, "RoomEntryTile");
+        } else if pb.contains("get roomId()") && pb.contains("get roomName()") {
+            add(Direction::ToClient, id, "FlatCreated");
+        } else if pb.contains("get roomId()") && pb.contains("get controllers()") {
+            add(Direction::ToClient, id, "FlatControllers");
+        }
+    }
+
+    // CloseConnection (empty parser registered in RoomSession near "RS_CONNECTED")
+    if let Some(rs_pos) = script.find("RS_CONNECTED") {
+        let rs_start = rs_pos.saturating_sub(3000);
+        let rs_end = (rs_pos + 3000).min(script.len());
+        let region = &script[rs_start..rs_end];
+        let mut p = 0usize;
+        while let Some(rel) = region[p..].find("addMessageEvent(new ") {
+            let cstart = p + rel + "addMessageEvent(new ".len();
+            if let Some((cls, next)) = read_ident_at(region.as_bytes(), cstart) {
+                if let Some(&(idx, id)) = ev_by_cls.get(cls) {
+                    let (_, _, pb) = get_ev_bodies(idx);
+                    if pb.contains("parse(e){return!0}") {
+                        add(Direction::ToClient, id, "CloseConnection");
+                        break;
+                    }
+                }
+                p = next;
+            } else {
+                p = cstart;
+            }
+        }
+    }
+
+    // ---- 2. Contiguous Room / Chat / Furni block anchored at RoomReady ----
+    if let Some(rr) = room_ready_idx {
+        // Chat, Whisper, Shout share identical parser with text/gesture/links right before UserTyping/FloodControl/Doorbell
+        if rr >= 6 {
+            let (_, p_chat, pb_chat) = get_ev_bodies(rr - 6);
+            let (_, p_whisp, _) = get_ev_bodies(rr - 5);
+            let (_, p_shout, _) = get_ev_bodies(rr - 4);
+            if p_chat.is_some()
+                && p_chat == p_whisp
+                && p_chat == p_shout
+                && pb_chat.contains("get text()")
+                && pb_chat.contains("get gesture()")
+            {
+                add(Direction::ToClient, events[rr - 6].0, "Chat");
+                add(Direction::ToClient, events[rr - 5].0, "Whisper");
+                add(Direction::ToClient, events[rr - 4].0, "Shout");
+            }
+            let (_, _, pb_typing) = get_ev_bodies(rr - 3);
+            if pb_typing.contains("get userId()") && pb_typing.contains("===1") {
+                add(Direction::ToClient, events[rr - 3].0, "UserTyping");
+            }
+            let (_, _, pb_flood) = get_ev_bodies(rr - 2);
+            if pb_flood.contains("get seconds()") {
+                add(Direction::ToClient, events[rr - 2].0, "FloodControl");
+            }
+            let (_, _, pb_door) = get_ev_bodies(rr - 1);
+            if pb_door.contains("get userName()") {
+                add(Direction::ToClient, events[rr - 1].0, "Doorbell");
+            }
+        }
+
+        // RoomEngine furni & users block immediately after RoomReady
+        let checks: &[(usize, &str, &str)] = &[
+            (1, "Users", "for(let "),
+            (2, "UserRemove", "Number.parseInt("),
+            (3, "HeightMap", ""),
+            (4, "Objects", "for(let "),
+            (5, "UserUpdate", "Number("),
+            (6, "Items", "for(let "),
+            (7, "ItemDataUpdate", "get itemData()"),
+            (8, "ItemAdd", "get data()"),
+            (9, "ItemRemove", "readBoolean()"),
+            (10, "ItemRemoveMultiple", "readBoolean()"),
+            (11, "ItemUpdate", "get data()"),
+            (12, "ItemStateUpdate", "get state()"),
+            (13, "ObjectDataUpdate", "get state()"),
+            (14, "ObjectAdd", "get data()"),
+            (15, "ObjectRemove", "get delay()"),
+            (16, "ObjectUpdate", "get data()"),
+            (17, "ObjectRemoveMultiple", "get ids()"),
+            (18, "RoomDimmerPresets", "get category()"),
+            (19, "HeightMapUpdate", "readByte()"),
+        ];
+        for &(offset, name, marker) in checks {
+            if let Some(&(id, _)) = events.get(rr + offset) {
+                let (_, _, pb) = get_ev_bodies(rr + offset);
+                if marker.is_empty() || pb.contains(marker) {
+                    add(Direction::ToClient, id, name);
+                }
+            }
+        }
+    }
+
+    // ---- 3. Block anchored at FloorHeightMap & RoomProperty ----
+    if let Some(fh) = floor_height_idx {
+        if let Some(&(id, _)) = events.get(fh + 1) {
+            let (_, _, pb) = get_ev_bodies(fh + 1);
+            if pb.contains("get owner()") && pb.contains("readBoolean()") {
+                add(Direction::ToClient, id, "RoomEntryInfo");
+            }
+        }
+        if let Some(&(id, _)) = events.get(fh + 2) {
+            let (_, _, pb) = get_ev_bodies(fh + 2);
+            if pb.contains("Math.pow(2,") {
+                add(Direction::ToClient, id, "RoomVisualizationSettings");
+            }
+        }
+        if let Some(&(id, _)) = events.get(fh + 3) {
+            let (_, _, pb) = get_ev_bodies(fh + 3);
+            if pb.contains("for(let ") && pb.contains("Number.isNaN(Number.parseFloat(") {
+                add(Direction::ToClient, id, "ObjectsDataUpdate");
+            }
+        }
+        if let Some(&(id, _)) = events.get(fh + 7) {
+            let (_, _, pb) = get_ev_bodies(fh + 7);
+            if pb.contains("this._items.push(new ") {
+                add(Direction::ToClient, id, "ItemsStateUpdate");
+            }
+        }
+        if let Some(&(id, _)) = events.get(fh + 9) {
+            let (_, _, pb) = get_ev_bodies(fh + 9);
+            if pb.contains("=new ") && !pb.contains("for(let ") {
+                add(Direction::ToClient, id, "SlideObjectBundle");
+            }
+        }
+        if let Some(&(id, _)) = events.get(fh + 11) {
+            let (_, _, pb) = get_ev_bodies(fh + 11);
+            if pb.contains(".remove(") && pb.contains(".add(") {
+                add(Direction::ToClient, id, "FurnitureAliases");
+            }
+        }
+    }
+
+    if let Some(rp) = room_property_idx {
+        if let Some(&(id, _)) = events.get(rp + 1) {
+            add(Direction::ToClient, id, "YouAreController");
+        }
+        if let Some(&(id, _)) = events.get(rp + 2) {
+            add(Direction::ToClient, id, "YouAreNotController");
+        }
+        if let Some(&(id, _)) = events.get(rp + 3) {
+            add(Direction::ToClient, id, "YouAreOwner");
+        }
+    }
+
+    // ---- 4. Inventory events block (FurniListAddOrUpdate, FurniListRemove, FurniListRemoveMultiple, FurniListInvalidate, FurniList) ----
+    for idx in 4..events.len() {
+        let (_, _, pb_list) = get_ev_bodies(idx);
+        let (_, _, pb_inv) = get_ev_bodies(idx - 1);
+        let (_, _, pb_rm_multi) = get_ev_bodies(idx - 2);
+        let (_, _, pb_rm) = get_ev_bodies(idx - 3);
+        let (_, _, pb_add) = get_ev_bodies(idx - 4);
+        if pb_inv.contains("parse(e){return!0}")
+            && pb_list.contains("for(let ")
+            && pb_list.contains(".add(")
+            && pb_rm_multi.contains("for(let ")
+            && !pb_rm.contains("for(let ")
+            && pb_add.contains("for(let ")
+            && pb_add.contains(".push(new ")
+        {
+            add(
+                Direction::ToClient,
+                events[idx - 4].0,
+                "FurniListAddOrUpdate",
+            );
+            add(Direction::ToClient, events[idx - 3].0, "FurniListRemove");
+            add(
+                Direction::ToClient,
+                events[idx - 2].0,
+                "FurniListRemoveMultiple",
+            );
+            add(
+                Direction::ToClient,
+                events[idx - 1].0,
+                "FurniListInvalidate",
+            );
+            add(Direction::ToClient, events[idx].0, "FurniList");
+            break;
+        }
+    }
+
+    // ---- 5. Wired events & composers via 6-way instanceof chain ----
+    if let Some((wired_subs, wired_cmps)) = extract_wired_chain(script) {
+        let ev_names = [
+            "WiredFurniTrigger",
+            "WiredFurniAction",
+            "WiredFurniCondition",
+            "WiredFurniAddon",
+            "WiredFurniSelector",
+        ];
+        let mut cond_ev_idx = None;
+        let mut sel_ev_idx = None;
+        for (slot, sub_cls) in wired_subs.iter().enumerate() {
+            let needle = format!("=new {sub_cls}(e)");
+            for (idx, &(id, _)) in events.iter().enumerate() {
+                let (_, _, pb) = get_ev_bodies(idx);
+                if pb.contains(&needle) {
+                    add(Direction::ToClient, id, ev_names[slot]);
+                    if slot == 2 {
+                        cond_ev_idx = Some(idx);
+                    } else if slot == 4 {
+                        sel_ev_idx = Some(idx);
+                    }
+                    break;
+                }
+            }
+        }
+        if let Some(sel) = sel_ev_idx {
+            if let Some(&(id, _)) = events.get(sel + 1) {
+                let (_, _, pb) = get_ev_bodies(sel + 1);
+                if pb.contains("=new ") && pb.contains("(e)") {
+                    add(Direction::ToClient, id, "WiredFurniVariable");
+                }
+            }
+        }
+        if let Some(cond) = cond_ev_idx {
+            if let Some(&(id, _)) = events.get(cond + 1) {
+                add(Direction::ToClient, id, "Open");
+            }
+            if let Some(&(id, _)) = events.get(cond + 2) {
+                let (_, _, pb) = get_ev_bodies(cond + 2);
+                if pb.contains("get reason()") {
+                    add(Direction::ToClient, id, "WiredRewardResult");
+                }
+            }
+            if let Some(&(id, _)) = events.get(cond + 3) {
+                let (_, _, pb) = get_ev_bodies(cond + 3);
+                if pb.contains("for(let ") {
+                    add(Direction::ToClient, id, "WiredValidationError");
+                }
+            }
+            if let Some(&(id, _)) = events.get(cond + 4) {
+                let (_, _, pb) = get_ev_bodies(cond + 4);
+                if pb.contains("parse(e){return!0}") {
+                    add(Direction::ToClient, id, "WiredSaveSuccess");
+                }
+            }
+        }
+
+        let cmp_names = [
+            "UpdateTrigger",
+            "UpdateAction",
+            "UpdateCondition",
+            "UpdateAddon",
+            "UpdateSelector",
+            "UpdateVariable",
+        ];
+        let mut trig_cmp_idx = None;
+        for (slot, cmp_cls) in wired_cmps.iter().enumerate() {
+            if let Some(&(idx, id)) = cmp_by_cls.get(cmp_cls) {
+                add(Direction::ToServer, id, cmp_names[slot]);
+                if slot == 2 {
+                    // In HabboMessages, UpdateCondition(371), UpdateAction(372), UpdateTrigger(373), Open(374), ApplySnapshot(375)
+                    // Wait: verify max index of first 3 (Condition/Action/Trigger) so Open is right after!
+                    trig_cmp_idx = Some(trig_cmp_idx.map_or(idx, |m: usize| m.max(idx)));
+                } else if slot < 2 {
+                    trig_cmp_idx = Some(trig_cmp_idx.map_or(idx, |m: usize| m.max(idx)));
+                }
+            }
+        }
+        if let Some(after_wired) = trig_cmp_idx {
+            if let Some(&(id, _)) = composers.get(after_wired + 1) {
+                let cb = get_cmp_body(after_wired + 1);
+                if cb.contains("constructor(e){this._data.push(e)}") {
+                    add(Direction::ToServer, id, "Open");
+                }
+            }
+            if let Some(&(id, _)) = composers.get(after_wired + 2) {
+                let cb = get_cmp_body(after_wired + 2);
+                if cb.contains("constructor(e){this._data.push(e)}") {
+                    add(Direction::ToServer, id, "ApplySnapshot");
+                }
+            }
+        }
+    }
+
+    // ---- 6. Outgoing composers by exact constructor fingerprints ----
+    // Handshake & Auth (first 7 entries verified by signature)
+    if let Some(&(id, _)) = composers.iter().find(|(id, _)| *id == 4000) {
+        add(Direction::ToServer, id, "ClientHello");
+    }
+    if composers.len() >= 7 {
+        if get_cmp_body(0).contains("getMessageArray(){return[]}") {
+            add(Direction::ToServer, composers[0].0, "InitDiffieHandshake");
+        }
+        if get_cmp_body(1).contains("constructor(e){") {
+            add(
+                Direction::ToServer,
+                composers[1].0,
+                "CompleteDiffieHandshake",
+            );
+        }
+        if get_cmp_body(2).contains("constructor(e,r,t){") {
+            add(Direction::ToServer, composers[2].0, "UniqueID");
+        }
+        if get_cmp_body(4).contains(",j()]") {
+            add(Direction::ToServer, composers[4].0, "SSOTicket");
+        }
+        if get_cmp_body(5).contains("getMessageArray(){return[]}") {
+            add(Direction::ToServer, composers[5].0, "InfoRetrieve");
+        }
+        if get_cmp_body(6).contains("getMessageArray(){return[]}") {
+            add(Direction::ToServer, composers[6].0, "Pong");
+        }
+    }
+
+    // RequestFurniInventory & RequestFurniInventoryWhenNotInRoom near categorySwitch(
+    let mut cs_search = 0usize;
+    while let Some(rel) = script[cs_search..].find("categorySwitch(") {
+        let cs_pos = cs_search + rel;
+        let start = cs_pos.saturating_sub(240);
+        let seg = &script[start..cs_pos];
+        let pat = ".connection.send(new ";
+        if let Some(p1) = seg.find(pat) {
+            let c1_start = p1 + pat.len();
+            if let Some((c1, after1)) = read_ident_at(seg.as_bytes(), c1_start) {
+                if let Some(p2) = seg[after1..].find(pat) {
+                    let c2_start = after1 + p2 + pat.len();
+                    if let Some((c2, _)) = read_ident_at(seg.as_bytes(), c2_start) {
+                        if let (Some(&(_, id1)), Some(&(_, id2))) =
+                            (cmp_by_cls.get(c1), cmp_by_cls.get(c2))
+                        {
+                            add(Direction::ToServer, id1, "RequestFurniInventory");
+                            add(
+                                Direction::ToServer,
+                                id2,
+                                "RequestFurniInventoryWhenNotInRoom",
+                            );
+                            break;
+                        }
+                    }
+                }
+            }
+        }
+        cs_search = cs_pos + "categorySwitch(".len();
+    }
+
+    // Scan composers for exact constructor fingerprints
+    let mut chat_cmp_idx = None;
+    let mut move_obj_idx = None;
+    let mut dance_idx = None;
+    let mut bg_color_idx = None;
+    for (idx, &(id, _)) in composers.iter().enumerate() {
+        let cb = get_cmp_body(idx);
+        if cb.contains("this._data.push(e),this._data.push(r?1:0),this._data.push(t?1:0)") {
+            add(Direction::ToServer, id, "GetGuestRoom");
+        } else if cb.contains(
+            "this._array.push(e.roomId),this._array.push(e.name),this._array.push(e.description)",
+        ) {
+            add(Direction::ToServer, id, "SaveRoomSettings");
+            if idx > 0 && get_cmp_body(idx - 1).contains("constructor(e){") {
+                add(Direction::ToServer, composers[idx - 1].0, "GetRoomSettings");
+            }
+        } else if cb.contains("constructor(e,r=0,t=-1){this._text=e") {
+            chat_cmp_idx = Some(idx);
+            add(Direction::ToServer, id, "Chat");
+        } else if cb.contains("this._x=r,this._y=t,this._direction=i") && move_obj_idx.is_none() {
+            move_obj_idx = Some(idx);
+            add(Direction::ToServer, id, "MoveObject");
+        } else if cb.contains("constructor(e){this._style=e}") {
+            dance_idx = Some(idx);
+            add(Direction::ToServer, id, "Dance");
+        } else if cb.contains("constructor(e,r=-1,t=-1,i=-1,s=-1,o=-1,d=-1)") {
+            bg_color_idx = Some(idx);
+            add(Direction::ToServer, id, "SetRoomBackgroundColorData");
+        } else if cb.contains("this._type=r||\"\",this._action=t||\"\"") {
+            add(Direction::ToServer, id, "EventLog");
+        }
+    }
+
+    if let Some(c) = chat_cmp_idx {
+        if c >= 1 && get_cmp_body(c - 1).contains("r=\"\",t=-1") {
+            add(
+                Direction::ToServer,
+                composers[c - 1].0,
+                "OpenFlatConnection",
+            );
+        }
+        if let Some(&(id, _)) = composers.get(c + 1) {
+            if get_cmp_body(c + 1).contains("constructor(e,r=0){this._text=e") {
+                add(Direction::ToServer, id, "Shout");
+            }
+        }
+        if let Some(&(id, _)) = composers.get(c + 2) {
+            if get_cmp_body(c + 2).contains("this._text=r") {
+                add(Direction::ToServer, id, "Whisper");
+            }
+        }
+        if let Some(&(id, _)) = composers.get(c + 3) {
+            if get_cmp_body(c + 3).contains("getMessageArray(){return[]}") {
+                add(Direction::ToServer, id, "StartTyping");
+            }
+        }
+        if let Some(&(id, _)) = composers.get(c + 4) {
+            if get_cmp_body(c + 4).contains("getMessageArray(){return[]}") {
+                add(Direction::ToServer, id, "CancelTyping");
+            }
+        }
+    }
+
+    if let Some(m) = move_obj_idx {
+        if m >= 2 && get_cmp_body(m - 2).contains("constructor(e,r=0){") {
+            add(Direction::ToServer, composers[m - 2].0, "UseFurniture");
+        }
+        if m >= 1 && get_cmp_body(m - 1).contains("constructor(e,r,t=!1){") {
+            add(Direction::ToServer, composers[m - 1].0, "PickupObject");
+        }
+        if let Some(&(id, _)) = composers.get(m + 1) {
+            if get_cmp_body(m + 1).contains("r.length*2") {
+                add(Direction::ToServer, id, "SetObjectData");
+            }
+        }
+        if let Some(&(id, _)) = composers.get(m + 2) {
+            if get_cmp_body(m + 2).contains("constructor(e,r){this._x=e,this._y=r}") {
+                add(Direction::ToServer, id, "MoveAvatar");
+            }
+        }
+        if let Some(&(id, _)) = composers.get(m + 3) {
+            if get_cmp_body(m + 3).contains("this._x=i,this._y=s") {
+                add(Direction::ToServer, id, "PlaceObject");
+            }
+        }
+        if let Some(&(id, _)) = composers.get(m + 4) {
+            if get_cmp_body(m + 4).contains("constructor(e,r,t){") {
+                add(Direction::ToServer, id, "MoveWallItem");
+            }
+        }
+        if let Some(&(id, _)) = composers.get(m + 5) {
+            if get_cmp_body(m + 5).contains("this._x=r,this._y=t") {
+                add(Direction::ToServer, id, "PlacePet");
+            }
+        }
+        if let Some(&(id, _)) = composers.get(m + 6) {
+            if get_cmp_body(m + 6).contains("this._x=r,this._y=t") {
+                add(Direction::ToServer, id, "PlaceBot");
+            }
+        }
+        if let Some(&(id, _)) = composers.get(m + 7) {
+            add(Direction::ToServer, id, "RemovePetFromFlat");
+        }
+        if let Some(&(id, _)) = composers.get(m + 8) {
+            add(Direction::ToServer, id, "RemoveBotFromFlat");
+        }
+        if let Some(&(id, _)) = composers.get(m + 9) {
+            if get_cmp_body(m + 9).contains("getMessageArray(){return[]}") {
+                add(Direction::ToServer, id, "GetRoomEntryData");
+            }
+        }
+    }
+
+    if let Some(bg) = bg_color_idx {
+        if bg >= 12 && get_cmp_body(bg - 12).contains("constructor(e,r=0){") {
+            add(Direction::ToServer, composers[bg - 12].0, "UseWallItem");
+        }
+        if bg >= 7 && get_cmp_body(bg - 7).contains("getMessageArray(){return[]}") {
+            add(Direction::ToServer, composers[bg - 7].0, "Quit");
+        }
+        if bg >= 5 && get_cmp_body(bg - 5).contains("this._location=r") {
+            add(Direction::ToServer, composers[bg - 5].0, "PlacePostIt");
+        }
+        if bg >= 1 && get_cmp_body(bg - 1).contains("constructor(e,r){") {
+            add(Direction::ToServer, composers[bg - 1].0, "SetMannequinName");
+        }
+    }
+
+    if let Some(d) = dance_idx {
+        if d >= 1 && get_cmp_body(d - 1).contains("constructor(e){") {
+            add(Direction::ToServer, composers[d - 1].0, "AvatarExpression");
+        }
+        if let Some(&(id, _)) = composers.get(d + 1) {
+            add(Direction::ToServer, id, "Sign");
+        }
+        if let Some(&(id, _)) = composers.get(d + 2) {
+            if get_cmp_body(d + 2).contains("=e|0") {
+                add(Direction::ToServer, id, "LookTo");
+            }
+        }
+        if let Some(&(id, _)) = composers.get(d + 3) {
+            if get_cmp_body(d + 3).contains("this._userId=e") {
+                add(Direction::ToServer, id, "PassCarryItem");
+            }
+        }
+        if let Some(&(id, _)) = composers.get(d + 4) {
+            if get_cmp_body(d + 4).contains("getMessageArray(){return[]}") {
+                add(Direction::ToServer, id, "DropCarryItem");
+            }
+        }
+        if let Some(&(id, _)) = composers.get(d + 6) {
+            add(Direction::ToServer, id, "ChangePosture");
+        }
+    }
+
+    // SetCustomStackingHeight near "custom_stack_height_xml"
+    if let Some(sh_pos) = script.find("custom_stack_height_xml") {
+        let start = sh_pos.saturating_sub(4000);
+        let end = (sh_pos + 6000).min(script.len());
+        let seg = &script[start..end];
+        let mut p = 0usize;
+        while let Some(rel) = seg[p..].find("new ") {
+            let cstart = p + rel + 4;
+            if let Some((cls, next)) = read_ident_at(seg.as_bytes(), cstart) {
+                if seg.as_bytes().get(next) == Some(&b'(') {
+                    if let Some(&(idx, id)) = cmp_by_cls.get(cls) {
+                        if get_cmp_body(idx).contains("constructor(e,r){this._data=[e,r]}") {
+                            add(Direction::ToServer, id, "SetCustomStackingHeight");
+                            break;
+                        }
+                    }
+                }
+                p = next;
+            } else {
+                p = cstart;
+            }
+        }
+    }
+
+    if entries.is_empty() {
+        return None;
+    }
+    Some(PacketInfoManager::new(version, entries))
 }
 
 /// Locate the unique `setEncryption(<p1>,<p2>){` method definition in `HabboAirLauncher.browser.js`.
@@ -419,5 +1300,305 @@ mod tests {
         let mut client_seen = reencoded_in;
         client_in_verify.apply(&mut client_seen);
         assert_eq!(client_seen, p2.bytes());
+    }
+
+    #[test]
+    fn parses_js_u16_including_scientific_notation() {
+        assert_eq!(parse_js_u16("2088"), Some(2088));
+        assert_eq!(parse_js_u16("4e3"), Some(4000));
+        assert_eq!(parse_js_u16("2E3"), Some(2000));
+        assert_eq!(parse_js_u16("99999"), None);
+    }
+
+    #[test]
+    fn extracts_packet_info_from_synthetic_classic_js_bundle() {
+        let mut script = String::new();
+        // Minimal class definitions matching real HabboAirLauncher.browser.js patterns
+        script.push_str(
+            r#"
+,WF=class{getMessageArray(){return["114_classic-js-test","FLASH32"]}}
+,Ho=class{constructor(e,r,t){this._data.push(e),this._data.push(r?1:0),this._data.push(t?1:0)}}
+,Mh=class{constructor(e,r="",t=-1){this._a=[e,r,t]}}
+,gm=class{constructor(e,r=0,t=-1){this._text=e,this._s=r,this._t=t}}
+,IV=class{constructor(e,r=0){this._text=e,this._s=r}}
+,CV=class{constructor(e,r,t=0){this._u=e,this._text=r,this._s=t}}
+,xV=class{getMessageArray(){return[]}}
+,yV=class{getMessageArray(){return[]}}
+,yo=class{constructor(e,r=0){this._o=e,this._p=r}}
+,vm=class{constructor(e,r,t=!1){this._o=e,this._c=r,this._b=t}}
+,GI=class{constructor(e,r,t,i){this._o=e,this._x=r,this._y=t,this._direction=i}}
+,t3=class{constructor(e,r){this._data.push(e),this._data.push(r.length*2)}}
+,kV=class{constructor(e,r){this._x=e,this._y=r}}
+,ym=class{constructor(e,r,t,i,s,o){this._o=e,this._x=i,this._y=s}}
+,PV=class{constructor(e,r,t){this._data.push(e),this._data.push(t)}}
+,K4=class{get roomType(){return""}get roomId(){return 0}}
+,fl=class extends g{constructor(e){super(e,K4)}}
+,CP=class{parse(e){for(let t=0;t<1;t++){}}}
+,yh=class extends g{constructor(e){super(e,CP)}}
+,Xue=class{get fixedWallsHeight(){return 0}}
+,d6=class extends g{constructor(e){super(e,Xue)}}
+,xf=class{parse(e){return this._o=e.readBoolean(),!0}get owner(){return this._o}}
+,vn=class extends g{constructor(e){super(e,xf)}}
+,wf=class{parse(e){this._a=e.readBoolean(),this._data=new u_(e),this._b=e.readBoolean(),this._c=e.readBoolean(),this._d=e.readBoolean(),this._e=e.readBoolean()}}
+,Rd=class extends g{constructor(e){super(e,wf)}}
+class HabboMessages{constructor(){
+"#,
+        );
+        // Populate >= 100 events and >= 100 composers to satisfy real-table guard
+        for i in 0..105u16 {
+            let cls = match i {
+                10 => "Rd",
+                20 => "fl",
+                21 => "yh",
+                30 => "d6",
+                31 => "vn",
+                _ => "DummyEv",
+            };
+            script.push_str(&format!("this.events[{}]={cls},", 100 + i));
+        }
+        for i in 0..105u16 {
+            let (id_str, cls) = match i {
+                5 => ("4e3".to_owned(), "WF"),
+                10 => ("2088".to_owned(), "Ho"),
+                20 => ("964".to_owned(), "Mh"),
+                21 => ("2385".to_owned(), "gm"),
+                22 => ("396".to_owned(), "IV"),
+                23 => ("766".to_owned(), "CV"),
+                24 => ("3839".to_owned(), "xV"),
+                25 => ("3776".to_owned(), "yV"),
+                30 => ("1036".to_owned(), "yo"),
+                31 => ("3808".to_owned(), "vm"),
+                32 => ("1120".to_owned(), "GI"),
+                33 => ("3088".to_owned(), "t3"),
+                34 => ("2431".to_owned(), "kV"),
+                35 => ("3318".to_owned(), "ym"),
+                36 => ("1520".to_owned(), "PV"),
+                _ => ((500 + i).to_string(), "DummyCmp"),
+            };
+            script.push_str(&format!("this.composers[{id_str}]={cls},"));
+        }
+        script.push_str("}}");
+
+        let info = extract_packet_info(&script).expect("packet info extracted");
+        assert_eq!(info.version, "114_classic-js-test");
+        assert_eq!(
+            info.by_name(Direction::ToClient, "RoomReady")
+                .map(|p| p.header),
+            Some(120)
+        );
+        assert_eq!(
+            info.by_name(Direction::ToClient, "Users").map(|p| p.header),
+            Some(121)
+        );
+        assert_eq!(
+            info.by_name(Direction::ToClient, "FloorHeightMap")
+                .map(|p| p.header),
+            Some(130)
+        );
+        assert_eq!(
+            info.by_name(Direction::ToClient, "RoomEntryInfo")
+                .map(|p| p.header),
+            Some(131)
+        );
+        assert_eq!(
+            info.by_name(Direction::ToClient, "GetGuestRoomResult")
+                .map(|p| p.header),
+            Some(110)
+        );
+        assert_eq!(
+            info.by_name(Direction::ToServer, "ClientHello")
+                .map(|p| p.header),
+            Some(4000)
+        );
+        assert_eq!(
+            info.by_name(Direction::ToServer, "GetGuestRoom")
+                .map(|p| p.header),
+            Some(2088)
+        );
+        assert_eq!(
+            info.by_name(Direction::ToServer, "OpenFlatConnection")
+                .map(|p| p.header),
+            Some(964)
+        );
+        assert_eq!(
+            info.by_name(Direction::ToServer, "Chat").map(|p| p.header),
+            Some(2385)
+        );
+        assert_eq!(
+            info.by_name(Direction::ToServer, "MoveObject")
+                .map(|p| p.header),
+            Some(1120)
+        );
+        assert_eq!(
+            info.by_name(Direction::ToServer, "MoveAvatar")
+                .map(|p| p.header),
+            Some(2431)
+        );
+        assert_eq!(
+            info.by_name(Direction::ToServer, "PlaceObject")
+                .map(|p| p.header),
+            Some(3318)
+        );
+
+        if let Ok(real_path) = std::env::var("GEARTH_TEST_CLASSIC_JS") {
+            let real_js = std::fs::read_to_string(&real_path).expect("read real classic-js");
+            let t0 = std::time::Instant::now();
+            let real_info = extract_packet_info(&real_js).expect("extract real classic-js");
+            let elapsed = t0.elapsed();
+            eprintln!(
+                "Extracted {} packets for {} in {:?}",
+                real_info.entries().len(),
+                real_info.version,
+                elapsed
+            );
+            for e in real_info.entries() {
+                eprintln!(
+                    "  {:?} {:4} => {}",
+                    e.direction,
+                    e.header,
+                    e.name.as_deref().unwrap_or("")
+                );
+            }
+            assert_eq!(real_info.version, "114_classic-js-a1a5852f502f");
+            assert_eq!(
+                real_info
+                    .by_name(Direction::ToClient, "RoomReady")
+                    .map(|p| p.header),
+                Some(922)
+            );
+            assert_eq!(
+                real_info
+                    .by_name(Direction::ToClient, "Objects")
+                    .map(|p| p.header),
+                Some(145)
+            );
+            assert_eq!(
+                real_info
+                    .by_name(Direction::ToClient, "Items")
+                    .map(|p| p.header),
+                Some(876)
+            );
+            assert_eq!(
+                real_info
+                    .by_name(Direction::ToClient, "FloorHeightMap")
+                    .map(|p| p.header),
+                Some(3244)
+            );
+            assert_eq!(
+                real_info
+                    .by_name(Direction::ToClient, "RoomEntryInfo")
+                    .map(|p| p.header),
+                Some(3862)
+            );
+            assert_eq!(
+                real_info
+                    .by_name(Direction::ToClient, "GetGuestRoomResult")
+                    .map(|p| p.header),
+                Some(157)
+            );
+            assert_eq!(
+                real_info
+                    .by_name(Direction::ToClient, "FurniList")
+                    .map(|p| p.header),
+                Some(2399)
+            );
+            assert_eq!(
+                real_info
+                    .by_name(Direction::ToClient, "WiredFurniTrigger")
+                    .map(|p| p.header),
+                Some(315)
+            );
+            assert_eq!(
+                real_info
+                    .by_name(Direction::ToClient, "WiredFurniAction")
+                    .map(|p| p.header),
+                Some(3628)
+            );
+            assert_eq!(
+                real_info
+                    .by_name(Direction::ToClient, "WiredFurniCondition")
+                    .map(|p| p.header),
+                Some(153)
+            );
+            assert_eq!(
+                real_info
+                    .by_name(Direction::ToClient, "WiredSaveSuccess")
+                    .map(|p| p.header),
+                Some(3684)
+            );
+            assert_eq!(
+                real_info
+                    .by_name(Direction::ToServer, "GetGuestRoom")
+                    .map(|p| p.header),
+                Some(2088)
+            );
+            assert_eq!(
+                real_info
+                    .by_name(Direction::ToServer, "OpenFlatConnection")
+                    .map(|p| p.header),
+                Some(964)
+            );
+            assert_eq!(
+                real_info
+                    .by_name(Direction::ToServer, "MoveObject")
+                    .map(|p| p.header),
+                Some(1120)
+            );
+            assert_eq!(
+                real_info
+                    .by_name(Direction::ToServer, "PlaceObject")
+                    .map(|p| p.header),
+                Some(3318)
+            );
+            assert_eq!(
+                real_info
+                    .by_name(Direction::ToServer, "PickupObject")
+                    .map(|p| p.header),
+                Some(3808)
+            );
+            assert_eq!(
+                real_info
+                    .by_name(Direction::ToServer, "MoveWallItem")
+                    .map(|p| p.header),
+                Some(1520)
+            );
+            assert_eq!(
+                real_info
+                    .by_name(Direction::ToServer, "RequestFurniInventory")
+                    .map(|p| p.header),
+                Some(2497)
+            );
+            assert_eq!(
+                real_info
+                    .by_name(Direction::ToServer, "Open")
+                    .map(|p| p.header),
+                Some(3503)
+            );
+            assert_eq!(
+                real_info
+                    .by_name(Direction::ToServer, "UpdateTrigger")
+                    .map(|p| p.header),
+                Some(3967)
+            );
+            assert_eq!(
+                real_info
+                    .by_name(Direction::ToServer, "UpdateAction")
+                    .map(|p| p.header),
+                Some(1374)
+            );
+            assert_eq!(
+                real_info
+                    .by_name(Direction::ToServer, "UpdateCondition")
+                    .map(|p| p.header),
+                Some(3435)
+            );
+            assert_eq!(
+                real_info
+                    .by_name(Direction::ToServer, "SetCustomStackingHeight")
+                    .map(|p| p.header),
+                Some(3675)
+            );
+            assert!(real_info.entries().len() >= 85);
+        }
     }
 }

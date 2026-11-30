@@ -352,6 +352,7 @@ struct Shared {
     options: WebOptions,
     hartico_key: Mutex<Option<[u8; 24]>>,
     city_keys: Mutex<Option<crate::nitro_city::CityKeys>>,
+    classic_js_packet_info: Mutex<Option<PacketInfoManager>>,
     peers: Mutex<HashMap<PeerKey, Arc<Peer>>>,
     active: Mutex<Option<Arc<Peer>>>,
     rules: Mutex<Rules>,
@@ -642,15 +643,38 @@ impl Shared {
                 Err(error) => Err(error),
             };
             match result {
+                Ok(info) if !info.entries().is_empty() => {
+                    database = info;
+                    publish_database = true;
+                }
+                Ok(_) if is_classic => {}
                 Ok(info) => {
                     database = info;
                     publish_database = true;
                 }
                 Err(e) => {
-                    let _ = self.events.try_send(Event::Status(format!(
-                        "{} connected without packet names: {e}",
-                        if is_classic { "Classic HTML5" } else { "Nitro" }
-                    )));
+                    if !is_classic {
+                        let _ = self.events.try_send(Event::Status(format!(
+                            "Nitro connected without packet names: {e}"
+                        )));
+                    }
+                }
+            }
+        }
+        if is_classic && database.entries().is_empty() {
+            if let Ok(guard) = self.classic_js_packet_info.lock() {
+                if let Some(extracted) = guard.as_ref() {
+                    if !extracted.entries().is_empty() {
+                        database = PacketInfoManager::new(
+                            &expected_revision,
+                            extracted.entries().to_vec(),
+                        );
+                        publish_database = true;
+                        let _ = self.events.try_send(Event::Status(format!(
+                            "Classic HTML5 packet identifiers extracted from launcher ({} packets)",
+                            database.entries().len()
+                        )));
+                    }
                 }
             }
         }
@@ -989,33 +1013,36 @@ impl Handler {
                 .and_then(|v| v.to_str().ok())
                 .is_some_and(|v| v.eq_ignore_ascii_case("gzip"));
             let token_hex = crate::classic_js::token_to_hex(&self.0.options.classic_js_token);
-            let result = tokio::task::spawn_blocking(move || -> io::Result<Vec<u8>> {
-                use std::io::Read;
-                let plain = if is_gzip {
-                    let mut decoded = Vec::new();
-                    flate2::read::GzDecoder::new(&bytes[..])
-                        .take(32 * 1024 * 1024 + 1)
-                        .read_to_end(&mut decoded)?;
-                    if decoded.len() > 32 * 1024 * 1024 {
-                        return Err(io::Error::other(
-                            "Classic HTML5 launcher exceeds 32 MiB after decompression",
-                        ));
-                    }
-                    decoded
-                } else {
-                    bytes
-                };
-                let source = String::from_utf8(plain).map_err(|_| {
-                    io::Error::other("Classic HTML5 launcher response was not UTF-8 JavaScript")
-                })?;
-                let patched = crate::classic_js::patch_launcher_js(&source, &token_hex)?;
-                Ok(patched.into_bytes())
-            })
+            let result = tokio::task::spawn_blocking(
+                move || -> io::Result<(Vec<u8>, Option<PacketInfoManager>)> {
+                    use std::io::Read;
+                    let plain = if is_gzip {
+                        let mut decoded = Vec::new();
+                        flate2::read::GzDecoder::new(&bytes[..])
+                            .take(32 * 1024 * 1024 + 1)
+                            .read_to_end(&mut decoded)?;
+                        if decoded.len() > 32 * 1024 * 1024 {
+                            return Err(io::Error::other(
+                                "Classic HTML5 launcher exceeds 32 MiB after decompression",
+                            ));
+                        }
+                        decoded
+                    } else {
+                        bytes
+                    };
+                    let source = String::from_utf8(plain).map_err(|_| {
+                        io::Error::other("Classic HTML5 launcher response was not UTF-8 JavaScript")
+                    })?;
+                    let extracted = crate::classic_js::extract_packet_info(&source);
+                    let patched = crate::classic_js::patch_launcher_js(&source, &token_hex)?;
+                    Ok((patched.into_bytes(), extracted))
+                },
+            )
             .await
             .map_err(io::Error::other)
             .and_then(|result| result);
             return match result {
-                Ok(patched_bytes) => {
+                Ok((patched_bytes, extracted)) => {
                     parts.headers.remove("transfer-encoding");
                     parts.headers.remove("content-encoding");
                     parts.headers.remove("content-md5");
@@ -1024,9 +1051,19 @@ impl Handler {
                         "content-length",
                         patched_bytes.len().to_string().parse().unwrap(),
                     );
-                    let _ = self.0.events.try_send(Event::Status(
-                        "Classic HTML5 launcher patched; waiting for game WebSocket...".into(),
-                    ));
+                    let extracted_count = extracted.as_ref().map_or(0, |info| info.entries().len());
+                    if let Some(info) = extracted {
+                        if let Ok(mut slot) = self.0.classic_js_packet_info.lock() {
+                            *slot = Some(info);
+                        }
+                    }
+                    let _ = self.0.events.try_send(Event::Status(if extracted_count > 0 {
+                        format!(
+                            "Classic HTML5 launcher patched ({extracted_count} packet IDs extracted); waiting for game WebSocket..."
+                        )
+                    } else {
+                        "Classic HTML5 launcher patched; waiting for game WebSocket...".into()
+                    }));
                     Response::from_parts(parts, Body::from(patched_bytes))
                 }
                 Err(error) => {
@@ -1299,6 +1336,7 @@ impl WebProxy {
         let pac_url = format!("http://{address}/proxy.pac?v={nonce}");
         let state = Arc::new(Shared {
             city_keys: Mutex::new(options.city_keys.clone()),
+            classic_js_packet_info: Mutex::new(None),
             options,
             hartico_key: Mutex::new(None),
             peers: Mutex::new(HashMap::new()),
@@ -1639,6 +1677,7 @@ mod lifecycle_tests {
             options,
             hartico_key: Mutex::new(None),
             city_keys: Mutex::new(None),
+            classic_js_packet_info: Mutex::new(None),
             peers: Mutex::new(HashMap::new()),
             active: Mutex::new(None),
             rules: Mutex::new(Rules::default()),
@@ -1676,6 +1715,7 @@ mod lifecycle_tests {
             options,
             hartico_key: Mutex::new(None),
             city_keys: Mutex::new(None),
+            classic_js_packet_info: Mutex::new(None),
             peers: Mutex::new(HashMap::new()),
             active: Mutex::new(None),
             rules: Mutex::new(Rules::default()),
@@ -1808,6 +1848,7 @@ mod lifecycle_tests {
                 options,
                 hartico_key: Mutex::new(None),
                 city_keys: Mutex::new(None),
+                classic_js_packet_info: Mutex::new(None),
                 peers: Mutex::new(HashMap::new()),
                 active: Mutex::new(None),
                 rules: Mutex::new(Rules::default()),
@@ -1880,6 +1921,7 @@ mod lifecycle_tests {
             options,
             hartico_key: Mutex::new(None),
             city_keys: Mutex::new(None),
+            classic_js_packet_info: Mutex::new(None),
             peers: Mutex::new(HashMap::new()),
             active: Mutex::new(None),
             rules: Mutex::new(Rules::default()),
@@ -2094,6 +2136,7 @@ mod lifecycle_tests {
             options,
             hartico_key: Mutex::new(None),
             city_keys: Mutex::new(None),
+            classic_js_packet_info: Mutex::new(None),
             peers: Mutex::new(HashMap::new()),
             active: Mutex::new(None),
             rules: Mutex::new(Rules::default()),
@@ -2262,7 +2305,8 @@ mod lifecycle_tests {
                     result
                 }));
                 let (events, receiver) = mpsc::sync_channel(16);
-                let state = Arc::new(Shared { options, hartico_key: Mutex::new(None), city_keys: Mutex::new(None), peers: Mutex::new(HashMap::new()), active: Mutex::new(None), rules: Mutex::new(Rules::default()), pipeline: Mutex::new(()), events: RelayEventSink::new(events), index: AtomicI32::new(0), stop: AtomicBool::new(false) });
+                let state = Arc::new(Shared { options, hartico_key: Mutex::new(None), city_keys: Mutex::new(None),
+            classic_js_packet_info: Mutex::new(None), peers: Mutex::new(HashMap::new()), active: Mutex::new(None), rules: Mutex::new(Rules::default()), pipeline: Mutex::new(()), events: RelayEventSink::new(events), index: AtomicI32::new(0), stop: AtomicBool::new(false) });
                 let peer = Arc::new(Peer::new(PeerKey { client: "127.0.0.1:1234".parse().unwrap(), uri: "ws://fixture".into() }, Modifier::new(&crate::nitro::HotelKind::Plain).unwrap()));
                 let worker_state = state.clone(); let worker_peer = peer.clone();
                 let task = tokio::spawn(async move { worker_state.activate(&worker_peer, &"ws://fixture".parse().unwrap()).await });
@@ -2405,7 +2449,8 @@ mod lifecycle_tests {
                 result
             }));
             let (events, receiver) = mpsc::sync_channel(32);
-            let state = Arc::new(Shared { options, hartico_key: Mutex::new(None), city_keys: Mutex::new(None), peers: Mutex::new(HashMap::new()), active: Mutex::new(None), rules: Mutex::new(Rules::default()), pipeline: Mutex::new(()), events: RelayEventSink::new(events), index: AtomicI32::new(0), stop: AtomicBool::new(false) });
+            let state = Arc::new(Shared { options, hartico_key: Mutex::new(None), city_keys: Mutex::new(None),
+            classic_js_packet_info: Mutex::new(None), peers: Mutex::new(HashMap::new()), active: Mutex::new(None), rules: Mutex::new(Rules::default()), pipeline: Mutex::new(()), events: RelayEventSink::new(events), index: AtomicI32::new(0), stop: AtomicBool::new(false) });
             let peer = |port| Arc::new(Peer::new(PeerKey { client: format!("127.0.0.1:{port}").parse().unwrap(), uri: "ws://fixture".into() }, Modifier::new(&crate::nitro::HotelKind::Plain).unwrap()));
             let old = peer(1234); let new = peer(1235);
             let old_state = state.clone(); let old_peer = old.clone();
@@ -2462,6 +2507,7 @@ mod lifecycle_tests {
                 options,
                 hartico_key: Mutex::new(None),
                 city_keys: Mutex::new(None),
+                classic_js_packet_info: Mutex::new(None),
                 peers: Mutex::new(HashMap::new()),
                 active: Mutex::new(None),
                 rules: Mutex::new(Rules::default()),
@@ -2539,6 +2585,7 @@ mod lifecycle_tests {
             options,
             hartico_key: Mutex::new(None),
             city_keys: Mutex::new(None),
+            classic_js_packet_info: Mutex::new(None),
             peers: Mutex::new(HashMap::new()),
             active: Mutex::new(None),
             rules: Mutex::new(Rules::default()),
@@ -2598,6 +2645,7 @@ mod lifecycle_tests {
             options,
             hartico_key: Mutex::new(None),
             city_keys: Mutex::new(None),
+            classic_js_packet_info: Mutex::new(None),
             peers: Mutex::new(HashMap::new()),
             active: Mutex::new(None),
             rules: Mutex::new(Rules::default()),
@@ -2642,6 +2690,7 @@ mod lifecycle_tests {
             options,
             hartico_key: Mutex::new(None),
             city_keys: Mutex::new(None),
+            classic_js_packet_info: Mutex::new(None),
             peers: Mutex::new(HashMap::new()),
             active: Mutex::new(None),
             rules: Mutex::new(Rules::default()),
@@ -2689,6 +2738,7 @@ mod lifecycle_tests {
             options,
             hartico_key: Mutex::new(None),
             city_keys: Mutex::new(None),
+            classic_js_packet_info: Mutex::new(None),
             peers: Mutex::new(HashMap::new()),
             active: Mutex::new(None),
             rules: Mutex::new(Rules::default()),
@@ -2747,6 +2797,7 @@ mod lifecycle_tests {
             options,
             hartico_key: Mutex::new(None),
             city_keys: Mutex::new(None),
+            classic_js_packet_info: Mutex::new(None),
             peers: Mutex::new(HashMap::new()),
             active: Mutex::new(None),
             rules: Mutex::new(Rules::default()),
