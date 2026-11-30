@@ -604,6 +604,28 @@ impl Shared {
             database = PacketInfoManager::new(&expected_revision, Vec::new());
             publish_database = true;
         }
+        if is_classic && database.entries().is_empty() {
+            if let Ok(guard) = self.classic_js_packet_info.lock() {
+                if let Some(extracted) = guard.as_ref() {
+                    if !extracted.entries().is_empty() {
+                        database = PacketInfoManager::new(
+                            &expected_revision,
+                            extracted.entries().to_vec(),
+                        );
+                        publish_database = true;
+                        let named_count = database
+                            .entries()
+                            .iter()
+                            .filter(|entry| entry.name.is_some())
+                            .count();
+                        let _ = self.events.try_send(Event::Status(format!(
+                            "Classic HTML5 packet identifiers extracted from launcher ({named_count} named / {} total)",
+                            database.entries().len()
+                        )));
+                    }
+                }
+            }
+        }
         if database.entries().is_empty() && self.options.fetch_packet_info {
             let _ = self.events.try_send(Event::Status(if is_classic {
                 format!("Loading Classic HTML5 packet identifiers ({expected_revision})...")
@@ -656,23 +678,6 @@ impl Shared {
                     if !is_classic {
                         let _ = self.events.try_send(Event::Status(format!(
                             "Nitro connected without packet names: {e}"
-                        )));
-                    }
-                }
-            }
-        }
-        if is_classic && database.entries().is_empty() {
-            if let Ok(guard) = self.classic_js_packet_info.lock() {
-                if let Some(extracted) = guard.as_ref() {
-                    if !extracted.entries().is_empty() {
-                        database = PacketInfoManager::new(
-                            &expected_revision,
-                            extracted.entries().to_vec(),
-                        );
-                        publish_database = true;
-                        let _ = self.events.try_send(Event::Status(format!(
-                            "Classic HTML5 packet identifiers extracted from launcher ({} packets)",
-                            database.entries().len()
                         )));
                     }
                 }
@@ -1052,6 +1057,12 @@ impl Handler {
                         patched_bytes.len().to_string().parse().unwrap(),
                     );
                     let extracted_count = extracted.as_ref().map_or(0, |info| info.entries().len());
+                    let named_count = extracted.as_ref().map_or(0, |info| {
+                        info.entries()
+                            .iter()
+                            .filter(|entry| entry.name.is_some())
+                            .count()
+                    });
                     if let Some(info) = extracted {
                         if let Ok(mut slot) = self.0.classic_js_packet_info.lock() {
                             *slot = Some(info);
@@ -1059,7 +1070,7 @@ impl Handler {
                     }
                     let _ = self.0.events.try_send(Event::Status(if extracted_count > 0 {
                         format!(
-                            "Classic HTML5 launcher patched ({extracted_count} packet IDs extracted); waiting for game WebSocket..."
+                            "Classic HTML5 launcher patched ({named_count} named / {extracted_count} total packet IDs extracted); waiting for game WebSocket..."
                         )
                     } else {
                         "Classic HTML5 launcher patched; waiting for game WebSocket...".into()

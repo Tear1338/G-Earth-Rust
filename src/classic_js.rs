@@ -398,9 +398,15 @@ pub fn extract_packet_info(script: &str) -> Option<PacketInfoManager> {
         .collect();
 
     // ---- 1. Standalone incoming events by unmistakable parser/event getters ----
+    let mut user_object_idx = None;
+    let mut avatar_effect_added_idx = None;
+    let mut room_settings_idx = None;
     let mut room_ready_idx = None;
     let mut floor_height_idx = None;
     let mut room_property_idx = None;
+    let mut room_entry_tile_idx = None;
+    let mut habbo_user_badges_idx = None;
+    let mut ignored_users_idx = None;
     let mut catalog_index_idx = None;
     let mut messenger_init_idx = None;
     let mut achievement_idx = None;
@@ -420,9 +426,45 @@ pub fn extract_packet_info(script: &str) -> Option<PacketInfoManager> {
         } else if eb.contains("get suggestedLoginActions()") {
             add(Direction::ToClient, id, "AuthenticationOK");
         } else if pb.contains("get respectTotal()") && pb.contains("get petRespectLeft()") {
+            user_object_idx = Some(idx);
             add(Direction::ToClient, id, "UserObject");
+        } else if pb.contains("isOpen=!1;") && pb.matches("e.readBoolean()").count() >= 3 {
+            add(Direction::ToClient, id, "AvailabilityStatus");
+            if let Some(&(next_id, _)) = events.get(idx + 1) {
+                if get_ev_bodies(idx + 1).2.contains("=e.") {
+                    add(Direction::ToClient, next_id, "InfoHotelClosing");
+                }
+            }
+            if let Some(&(next_id, _)) = events.get(idx + 2) {
+                if get_ev_bodies(idx + 2).2.contains("e.readBoolean()") {
+                    add(Direction::ToClient, next_id, "InfoHotelClosed");
+                }
+            }
+            if let Some(&(next_id, _)) = events.get(idx + 3) {
+                if get_ev_bodies(idx + 3).2.contains("this.isOpen=e.") {
+                    add(Direction::ToClient, next_id, "AvailabilityTime");
+                }
+            }
+            if let Some(&(next_id, _)) = events.get(idx + 4) {
+                if get_ev_bodies(idx + 4).2.contains("=e.") {
+                    add(Direction::ToClient, next_id, "MaintenanceStatus");
+                }
+            }
+        } else if pb.contains("_requestId=-1;get requestId()") {
+            add(Direction::ToClient, id, "LatencyPingResponse");
         } else if id == 4000 {
             add(Direction::ToClient, id, "DisconnectReason");
+        } else if pb.contains("_type=0;_subType=0;_duration=0;_permanent=!1;")
+            && avatar_effect_added_idx.is_none()
+        {
+            avatar_effect_added_idx = Some(idx);
+            add(Direction::ToClient, id, "AvatarEffectAdded");
+        } else if pb.contains(".roomId=e.")
+            && pb.contains(".name=e.")
+            && room_settings_idx.is_none()
+        {
+            room_settings_idx = Some(idx);
+            add(Direction::ToClient, id, "RoomSettingsData");
         } else if pb.matches("e.readBoolean()").count() >= 5 && pb.contains("this._data=new ") {
             add(Direction::ToClient, id, "GetGuestRoomResult");
         } else if pb.contains("get roomType()")
@@ -437,6 +479,12 @@ pub fn extract_packet_info(script: &str) -> Option<PacketInfoManager> {
         } else if pb.contains("get fixedWallsHeight()") && floor_height_idx.is_none() {
             floor_height_idx = Some(idx);
             add(Direction::ToClient, id, "FloorHeightMap");
+        } else if pb.contains("figure=\"\";gender=\"\";") {
+            add(Direction::ToClient, id, "FigureUpdate");
+        } else if pb.contains("giverUserId=-1;handItemType=0;") {
+            add(Direction::ToClient, id, "HandItemReceived");
+        } else if pb.contains("get secondsRemaining()") {
+            add(Direction::ToClient, id, "RemainingMutePeriod");
         } else if pb.contains("case\"floor\":")
             && pb.contains("case\"wallpaper\":")
             && pb.contains("case\"landscape\":")
@@ -450,21 +498,47 @@ pub fn extract_packet_info(script: &str) -> Option<PacketInfoManager> {
         {
             add(Direction::ToClient, id, "UserChange");
         } else if pb.contains("get x()") && pb.contains("get y()") && pb.contains("get dir()") {
+            room_entry_tile_idx = Some(idx);
             add(Direction::ToClient, id, "RoomEntryTile");
         } else if pb.contains("get roomId()") && pb.contains("get roomName()") {
             add(Direction::ToClient, id, "FlatCreated");
         } else if pb.contains("get roomId()") && pb.contains("get controllers()") {
             add(Direction::ToClient, id, "FlatControllers");
-        } else if pb.contains("get balance()") && pb.contains("Number.parseInt(") {
+        } else if pb.contains("userId=-1;selectedBadges=[]") && habbo_user_badges_idx.is_none() {
+            habbo_user_badges_idx = Some(idx);
+            add(Direction::ToClient, id, "HabboUserBadges");
+        } else if pb.contains("get ignoredUsers()") && ignored_users_idx.is_none() {
+            ignored_users_idx = Some(idx);
+            add(Direction::ToClient, id, "IgnoredUsers");
+        } else if pb.contains("userId=0;respectTotal=0;") {
+            add(Direction::ToClient, id, "RespectNotification");
+        } else if pb.contains("respect=0;") && pb.contains("petData=null;") {
+            add(Direction::ToClient, id, "PetRespectNotification");
+        } else if pb.contains("get messages()") && pb.contains("for(let ") {
+            add(Direction::ToClient, id, "MOTDNotification");
+        } else if pb.contains("get type()") && pb.contains("get parameters()") {
+            add(Direction::ToClient, id, "NotificationDialog");
+        } else if eb.contains("get messageText()") && !pb.contains("get senderName()") {
+            add(Direction::ToClient, id, "HabboBroadcast");
+        } else if (pb.contains("get balance()") && pb.contains("Number.parseInt("))
+            || (pb.contains("=Number.parseInt(e.")
+                && !pb.contains("for(let ")
+                && !pb.contains("get id()"))
+        {
             add(Direction::ToClient, id, "CreditBalance");
         } else if pb.contains("this.productName=") && !pb.contains("this.productDescription=") {
             add(Direction::ToClient, id, "ScrSendUserInfo");
-        } else if pb.contains("get amount()")
-            && pb.contains("get change()")
-            && pb.contains("get type()")
+        } else if (eb.contains("get amount()")
+            && eb.contains("get change()")
+            && eb.contains("get type()"))
+            || (pb.contains("get amount()")
+                && pb.contains("get change()")
+                && pb.contains("get type()"))
         {
             add(Direction::ToClient, id, "HabboActivityPointNotification");
-        } else if pb.contains("get points()") && pb.contains("this._points.set(") {
+        } else if (eb.contains("get points()") && eb.contains("constructor(e){super(e,"))
+            || (pb.contains("get points()") && pb.contains("this._points.set("))
+        {
             add(Direction::ToClient, id, "ActivityPoints");
         } else if pb.contains("this.root=new ") && pb.contains("readBoolean()") {
             catalog_index_idx = Some(idx);
@@ -494,6 +568,252 @@ pub fn extract_packet_info(script: &str) -> Option<PacketInfoManager> {
         } else if pb.contains("get achievement()") && achievement_idx.is_none() {
             achievement_idx = Some(idx);
             add(Direction::ToClient, id, "Achievement");
+        }
+    }
+
+    // ---- 1a. Handshake / Effects / Badges / RoomSettings / Avatar / Profile / Navigator / Pets&Bots blocks ----
+    if let Some(uo) = user_object_idx {
+        if uo >= 1 && get_ev_bodies(uo - 1).2.contains("parse(e){return!0}") {
+            add(Direction::ToClient, events[uo - 1].0, "Ping");
+        }
+        if let Some(&(id, _)) = events.get(uo + 1) {
+            if get_ev_bodies(uo + 1).2.contains("=\"\"") {
+                add(Direction::ToClient, id, "UniqueMachineID");
+            }
+        }
+        if let Some(&(id, _)) = events.get(uo + 2) {
+            if get_ev_bodies(uo + 2).2.contains("get errorCode()") {
+                add(Direction::ToClient, id, "GenericError");
+            }
+        }
+    }
+
+    if let Some(ae) = avatar_effect_added_idx {
+        if ae >= 1 && get_ev_bodies(ae - 1).2.contains("for(let ") {
+            add(Direction::ToClient, events[ae - 1].0, "AvatarEffects");
+        }
+        if let Some(&(id, _)) = events.get(ae + 1) {
+            if get_ev_bodies(ae + 1)
+                .2
+                .contains("_type=0;_duration=0;_permanent=!1;")
+            {
+                add(Direction::ToClient, id, "AvatarEffectActivated");
+            }
+        }
+        if let Some(&(id, _)) = events.get(ae + 2) {
+            if get_ev_bodies(ae + 2).2.contains("get type()") {
+                add(Direction::ToClient, id, "AvatarEffectExpired");
+            }
+        }
+        if let Some(&(id, _)) = events.get(ae + 3) {
+            if get_ev_bodies(ae + 3).2.contains("get type()") {
+                add(Direction::ToClient, id, "AvatarEffectSelected");
+            }
+        }
+        if let Some(&(id, _)) = events.get(ae + 4) {
+            add(Direction::ToClient, id, "Badges");
+        }
+        if let Some(&(id, _)) = events.get(ae + 5) {
+            if get_ev_bodies(ae + 5).2.contains("for(let ") {
+                add(Direction::ToClient, id, "BadgePointLimits");
+            }
+        }
+        if let Some(&(id, _)) = events.get(ae + 6) {
+            if get_ev_bodies(ae + 6).2.contains("=\"\"") {
+                add(Direction::ToClient, id, "BadgeReceived");
+            }
+        }
+    }
+
+    if let Some(rs) = room_settings_idx {
+        if rs >= 3 && get_ev_bodies(rs - 3).2.contains("parse(e){return!0}") {
+            add(Direction::ToClient, events[rs - 3].0, "OpenConnection");
+        }
+        if rs >= 2 && get_ev_bodies(rs - 2).2.contains("get userName()") {
+            add(Direction::ToClient, events[rs - 2].0, "FlatAccessDenied");
+        }
+        if rs >= 1 && get_ev_bodies(rs - 1).2.contains("get userName()") {
+            add(Direction::ToClient, events[rs - 1].0, "FlatAccessible");
+        }
+        if let Some(&(id, _)) = events.get(rs + 1) {
+            if get_ev_bodies(rs + 1).2.contains("parse(e){") {
+                add(Direction::ToClient, id, "RoomSettingsSaveError");
+            }
+        }
+        if let Some(&(id, _)) = events.get(rs + 2) {
+            if get_ev_bodies(rs + 2).2.contains("get roomId()") {
+                add(Direction::ToClient, id, "RoomSettingsSaved");
+            }
+        }
+        if let Some(&(id, _)) = events.get(rs + 3) {
+            if get_ev_bodies(rs + 3).2.contains("static ") {
+                add(Direction::ToClient, id, "RoomSettingsError");
+            }
+        }
+        if let Some(&(id, _)) = events.get(rs + 5) {
+            if get_ev_bodies(rs + 5).2.contains("for(let ") {
+                add(Direction::ToClient, id, "FlatControllers");
+            }
+        }
+        if let Some(&(id, _)) = events.get(rs + 6) {
+            if get_ev_bodies(rs + 6).2.contains("for(let ") {
+                add(Direction::ToClient, id, "BannedUsersFromRoom");
+            }
+        }
+        if let Some(&(id, _)) = events.get(rs + 7) {
+            if get_ev_bodies(rs + 7).2.contains("_userId=0;") {
+                add(Direction::ToClient, id, "UserUnbannedFromRoom");
+            }
+        }
+        if let Some(&(id, _)) = events.get(rs + 8) {
+            if get_ev_bodies(rs + 8).2.contains("e.readBoolean()") {
+                add(Direction::ToClient, id, "MuteAllInRoom");
+            }
+        }
+    }
+
+    if let Some(et) = room_entry_tile_idx {
+        if et >= 9 && get_ev_bodies(et - 9).2.contains("get location()") {
+            add(Direction::ToClient, events[et - 9].0, "PostItPlaced");
+        }
+        if let Some(&(id, _)) = events.get(et + 1) {
+            if get_ev_bodies(et + 1).2.contains("for(let ") {
+                add(Direction::ToClient, id, "RoomOccupiedTiles");
+            }
+        }
+        let avatar_actions: &[(usize, &str, &str)] = &[
+            (3, "Dance", "get userId()"),
+            (4, "Expression", "get userId()"),
+            (5, "CarryObject", "get userId()"),
+            (6, "AvatarEffect", "get userId()"),
+            (7, "Sleep", "e.readBoolean()"),
+            (8, "UseObject", "get userId()"),
+            (9, "DiceValue", "get value()"),
+        ];
+        for &(off, name, marker) in avatar_actions {
+            if let Some(&(id, _)) = events.get(et + off) {
+                let (_, _, pb) = get_ev_bodies(et + off);
+                if pb.contains(marker) {
+                    add(Direction::ToClient, id, name);
+                }
+            }
+        }
+    }
+
+    if let Some(ub) = habbo_user_badges_idx {
+        if let Some(&(id, _)) = events.get(ub + 1) {
+            if get_ev_bodies(ub + 1).2.contains("=new ") {
+                add(Direction::ToClient, id, "ExtendedProfile");
+            }
+        }
+        if let Some(&(id, _)) = events.get(ub + 3) {
+            if get_ev_bodies(ub + 3).2.contains("this.data=new ") {
+                add(Direction::ToClient, id, "HabboGroupDetails");
+            }
+        }
+    }
+
+    if let Some(ig) = ignored_users_idx {
+        if ig >= 1 && get_ev_bodies(ig - 1).0.contains("get result()") {
+            add(Direction::ToClient, events[ig - 1].0, "IgnoreResult");
+        }
+    }
+
+    // Pet & Bot inventory block + UnseenItems anchored by BotInventory (`this._items.dispose()`)
+    for idx in 4..events.len().saturating_sub(5) {
+        let (_, _, pb) = get_ev_bodies(idx);
+        if pb.contains("_items=null;flush(){return this._items&&(this._items.dispose()") {
+            if get_ev_bodies(idx - 4).2.contains("flush(){return this.") {
+                add(Direction::ToClient, events[idx - 4].0, "PetInventory");
+            }
+            if get_ev_bodies(idx - 3).2.contains("=!1;") {
+                add(
+                    Direction::ToClient,
+                    events[idx - 3].0,
+                    "PetAddedToInventory",
+                );
+            }
+            if get_ev_bodies(idx - 2).2.contains("=0;flush()") {
+                add(
+                    Direction::ToClient,
+                    events[idx - 2].0,
+                    "PetRemovedFromInventory",
+                );
+            }
+            if get_ev_bodies(idx - 1).2.contains("e.readBoolean()") {
+                add(Direction::ToClient, events[idx - 1].0, "PetReceived");
+            }
+            add(Direction::ToClient, events[idx].0, "BotInventory");
+            if get_ev_bodies(idx + 1).2.contains("=!1;") {
+                add(
+                    Direction::ToClient,
+                    events[idx + 1].0,
+                    "BotAddedToInventory",
+                );
+            }
+            if get_ev_bodies(idx + 2).2.contains("=0;flush()") {
+                add(
+                    Direction::ToClient,
+                    events[idx + 2].0,
+                    "BotRemovedFromInventory",
+                );
+            }
+            if get_ev_bodies(idx + 3).2.contains("e.readBoolean()") {
+                add(Direction::ToClient, events[idx + 3].0, "BotReceived");
+            }
+            if get_ev_bodies(idx + 5).2.contains("=[];") {
+                add(Direction::ToClient, events[idx + 5].0, "UnseenItems");
+            }
+            break;
+        }
+    }
+
+    // NewNavigator incoming block (NavigatorMetaData .. NavigatorCollapsedCategories)
+    for idx in 0..events.len().saturating_sub(5) {
+        let (_, _, pb0) = get_ev_bodies(idx);
+        let (_, _, pb1) = get_ev_bodies(idx + 1);
+        let (_, _, pb2) = get_ev_bodies(idx + 2);
+        let (_, _, pb3) = get_ev_bodies(idx + 3);
+        let (_, _, pb4) = get_ev_bodies(idx + 4);
+        let (_, _, pb5) = get_ev_bodies(idx + 5);
+        if pb0.contains("for(let ")
+            && pb0.contains(".push(new ")
+            && pb1.contains("=new ")
+            && !pb1.contains("for(let ")
+            && pb2.contains("for(let ")
+            && pb2.contains(".push(new ")
+            && pb3.contains("=!1;")
+            && pb3.matches("=0;").count() >= 4
+            && pb4.contains("for(let ")
+            && pb5.contains("for(let ")
+        {
+            add(Direction::ToClient, events[idx].0, "NavigatorMetaData");
+            add(
+                Direction::ToClient,
+                events[idx + 1].0,
+                "NavigatorSearchResultBlocks",
+            );
+            add(
+                Direction::ToClient,
+                events[idx + 2].0,
+                "NavigatorLiftedRooms",
+            );
+            add(
+                Direction::ToClient,
+                events[idx + 3].0,
+                "NewNavigatorPreferences",
+            );
+            add(
+                Direction::ToClient,
+                events[idx + 4].0,
+                "NavigatorSavedSearches",
+            );
+            add(
+                Direction::ToClient,
+                events[idx + 5].0,
+                "NavigatorCollapsedCategories",
+            );
+            break;
         }
     }
 
@@ -595,6 +915,32 @@ pub fn extract_packet_info(script: &str) -> Option<PacketInfoManager> {
 
     // ---- 2. Contiguous Room / Chat / Furni block anchored at RoomReady ----
     if let Some(rr) = room_ready_idx {
+        // Room entry / rights / rating / error events immediately preceding Chat..RoomReady
+        if rr >= 15 {
+            if get_ev_bodies(rr - 15).2.contains("e.readBoolean()") {
+                add(Direction::ToClient, events[rr - 15].0, "RoomRating");
+            }
+            if get_ev_bodies(rr - 14).2.contains("_data=null;") {
+                add(
+                    Direction::ToClient,
+                    events[rr - 14].0,
+                    "FlatControllerAdded",
+                );
+            }
+            if get_ev_bodies(rr - 13).2.contains("_userId=0;") {
+                add(
+                    Direction::ToClient,
+                    events[rr - 13].0,
+                    "FlatControllerRemoved",
+                );
+            }
+            if get_ev_bodies(rr - 12).2.contains("static ") {
+                add(Direction::ToClient, events[rr - 12].0, "CantConnect");
+            }
+            if get_ev_bodies(rr - 7).2.contains("get roomId()") {
+                add(Direction::ToClient, events[rr - 7].0, "RoomForward");
+            }
+        }
         // Chat, Whisper, Shout share identical parser with text/gesture/links right before UserTyping/FloodControl/Doorbell
         if rr >= 6 {
             let (_, p_chat, pb_chat) = get_ev_bodies(rr - 6);
@@ -840,11 +1186,11 @@ pub fn extract_packet_info(script: &str) -> Option<PacketInfoManager> {
     }
 
     // ---- 6. Outgoing composers by exact constructor fingerprints ----
-    // Handshake & Auth (first 7 entries verified by signature)
+    // Handshake & Auth (CMP[0..7] verified by constructor & call-site signatures)
     if let Some(&(id, _)) = composers.iter().find(|(id, _)| *id == 4000) {
         add(Direction::ToServer, id, "ClientHello");
     }
-    if composers.len() >= 7 {
+    if composers.len() >= 8 {
         if get_cmp_body(0).contains("getMessageArray(){return[]}") {
             add(Direction::ToServer, composers[0].0, "InitDiffieHandshake");
         }
@@ -856,20 +1202,27 @@ pub fn extract_packet_info(script: &str) -> Option<PacketInfoManager> {
             );
         }
         if get_cmp_body(2).contains("constructor(e,r,t){") {
-            add(Direction::ToServer, composers[2].0, "UniqueID");
+            add(Direction::ToServer, composers[2].0, "ClientVariables");
+        }
+        if get_cmp_body(3).contains("constructor(e,r,t){") {
+            add(Direction::ToServer, composers[3].0, "UniqueID");
         }
         if get_cmp_body(4).contains(",j()]") {
             add(Direction::ToServer, composers[4].0, "SSOTicket");
         }
         if get_cmp_body(5).contains("getMessageArray(){return[]}") {
-            add(Direction::ToServer, composers[5].0, "InfoRetrieve");
+            add(Direction::ToServer, composers[5].0, "Pong");
         }
         if get_cmp_body(6).contains("getMessageArray(){return[]}") {
-            add(Direction::ToServer, composers[6].0, "Pong");
+            add(Direction::ToServer, composers[6].0, "InfoRetrieve");
+        }
+        if get_cmp_body(7).contains("getMessageArray(){return[]}") {
+            add(Direction::ToServer, composers[7].0, "Disconnect");
         }
     }
 
     // RequestFurniInventory & RequestFurniInventoryWhenNotInRoom near categorySwitch(
+    let mut inv_not_in_room_idx = None;
     let mut cs_search = 0usize;
     while let Some(rel) = script[cs_search..].find("categorySwitch(") {
         let cs_pos = cs_search + rel;
@@ -882,7 +1235,7 @@ pub fn extract_packet_info(script: &str) -> Option<PacketInfoManager> {
                 if let Some(p2) = seg[after1..].find(pat) {
                     let c2_start = after1 + p2 + pat.len();
                     if let Some((c2, _)) = read_ident_at(seg.as_bytes(), c2_start) {
-                        if let (Some(&(_, id1)), Some(&(_, id2))) =
+                        if let (Some(&(_, id1)), Some(&(idx2, id2))) =
                             (cmp_by_cls.get(c1), cmp_by_cls.get(c2))
                         {
                             add(Direction::ToServer, id1, "RequestFurniInventory");
@@ -891,6 +1244,7 @@ pub fn extract_packet_info(script: &str) -> Option<PacketInfoManager> {
                                 id2,
                                 "RequestFurniInventoryWhenNotInRoom",
                             );
+                            inv_not_in_room_idx = Some(idx2);
                             break;
                         }
                     }
@@ -900,13 +1254,45 @@ pub fn extract_packet_info(script: &str) -> Option<PacketInfoManager> {
         cs_search = cs_pos + "categorySwitch(".len();
     }
 
+    // Effects & Badges outgoing composers immediately after RequestFurniInventoryWhenNotInRoom
+    if let Some(inv) = inv_not_in_room_idx {
+        if let Some(&(id, _)) = composers.get(inv + 1) {
+            if get_cmp_body(inv + 1).contains("this._type=e") {
+                add(Direction::ToServer, id, "AvatarEffectSelected");
+            }
+        }
+        if let Some(&(id, _)) = composers.get(inv + 2) {
+            if get_cmp_body(inv + 2).contains("this._type=e") {
+                add(Direction::ToServer, id, "AvatarEffectActivated");
+            }
+        }
+        if let Some(&(id, _)) = composers.get(inv + 3) {
+            if get_cmp_body(inv + 3).contains("getMessageArray(){return[]}") {
+                add(Direction::ToServer, id, "GetBadges");
+            }
+        }
+        if let Some(&(id, _)) = composers.get(inv + 4) {
+            if get_cmp_body(inv + 4).contains("=5;") {
+                add(Direction::ToServer, id, "SetActivatedBadges");
+            }
+        }
+        if let Some(&(id, _)) = composers.get(inv + 5) {
+            if get_cmp_body(inv + 5).contains("getMessageArray(){return[]}") {
+                add(Direction::ToServer, id, "GetBadgePointLimits");
+            }
+        }
+    }
+
     // Scan composers for exact constructor fingerprints
+    let mut save_room_settings_idx = None;
     let mut chat_cmp_idx = None;
     let mut move_obj_idx = None;
     let mut dance_idx = None;
+    let mut floor_props_idx = None;
     let mut bg_color_idx = None;
     let mut bc_place_room_idx = None;
     let mut add_items_trade_idx = None;
+    let mut ext_profile_idx = None;
     for (idx, &(id, _)) in composers.iter().enumerate() {
         let cb = get_cmp_body(idx);
         if cb.contains("this._data.push(e),this._data.push(r?1:0),this._data.push(t?1:0)") {
@@ -914,6 +1300,7 @@ pub fn extract_packet_info(script: &str) -> Option<PacketInfoManager> {
         } else if cb.contains(
             "this._array.push(e.roomId),this._array.push(e.name),this._array.push(e.description)",
         ) {
+            save_room_settings_idx = Some(idx);
             add(Direction::ToServer, id, "SaveRoomSettings");
             if idx > 0 && get_cmp_body(idx - 1).contains("constructor(e){") {
                 add(Direction::ToServer, composers[idx - 1].0, "GetRoomSettings");
@@ -928,6 +1315,9 @@ pub fn extract_packet_info(script: &str) -> Option<PacketInfoManager> {
             dance_idx = Some(idx);
             add(Direction::ToServer, id, "Dance");
         } else if cb.contains("constructor(e,r=-1,t=-1,i=-1,s=-1,o=-1,d=-1)") {
+            floor_props_idx = Some(idx);
+            add(Direction::ToServer, id, "UpdateFloorProperties");
+        } else if cb.contains("this._hue=r,") {
             bg_color_idx = Some(idx);
             add(Direction::ToServer, id, "SetRoomBackgroundColorData");
         } else if cb.contains("this._type=r||\"\",this._action=t||\"\"") {
@@ -938,6 +1328,7 @@ pub fn extract_packet_info(script: &str) -> Option<PacketInfoManager> {
         } else if cb.contains("this._data.push(r),this._data.push(e)}") {
             add(Direction::ToServer, id, "UpdateFigureData");
         } else if cb.contains("constructor(e,r=!0){this._data.push(e),this._data.push(r)}") {
+            ext_profile_idx = Some(idx);
             add(Direction::ToServer, id, "GetExtendedProfile");
         } else if cb.contains("this._data.push(e.length);for(let r of e)this._data.push(r)")
             && add_items_trade_idx.is_none()
@@ -946,6 +1337,105 @@ pub fn extract_packet_info(script: &str) -> Option<PacketInfoManager> {
         {
             add_items_trade_idx = Some(idx);
             add(Direction::ToServer, id, "AddItemsToTrade");
+        }
+    }
+
+    // Room management composers anchored at SaveRoomSettings
+    if let Some(rs) = save_room_settings_idx {
+        if let Some(&(id, _)) = composers.get(rs + 4) {
+            if get_cmp_body(rs + 4).contains("constructor(e){this._array.push(e)}") {
+                add(Direction::ToServer, id, "DeleteRoom");
+            }
+        }
+        if let Some(&(id, _)) = composers.get(rs + 5) {
+            if get_cmp_body(rs + 5).contains("constructor(e){this._array.push(e)}") {
+                add(Direction::ToServer, id, "GetBannedUsersFromRoom");
+            }
+        }
+        if let Some(&(id, _)) = composers.get(rs + 6) {
+            if get_cmp_body(rs + 6).contains("constructor(e){this._array.push(e)}") {
+                add(Direction::ToServer, id, "GetFlatControllers");
+            }
+        }
+        if let Some(&(id, _)) = composers.get(rs + 18) {
+            if get_cmp_body(rs + 18).contains("constructor(e,r,t,i,s,o){") {
+                add(Direction::ToServer, id, "CreateFlat");
+            }
+        }
+    }
+
+    // Mannequin & AreaHide composers around SetRoomBackgroundColorData
+    if let Some(bg) = bg_color_idx {
+        if bg >= 2 && get_cmp_body(bg - 2).contains("constructor(e){") {
+            add(
+                Direction::ToServer,
+                composers[bg - 2].0,
+                "SetMannequinFigure",
+            );
+        }
+        if bg >= 1 && get_cmp_body(bg - 1).contains("this._name=r") {
+            add(Direction::ToServer, composers[bg - 1].0, "SetMannequinName");
+        }
+        if let Some(&(id, _)) = composers.get(bg + 2) {
+            if get_cmp_body(bg + 2).contains("this._width=i") {
+                add(Direction::ToServer, id, "SetAreaHideData");
+            }
+        }
+    }
+
+    // Room moderation, rights, badges & group details anchored before GetExtendedProfile
+    if let Some(ep) = ext_profile_idx {
+        if ep >= 17 && get_cmp_body(ep - 17).contains("this._userId=e") {
+            add(Direction::ToServer, composers[ep - 17].0, "KickUser");
+        }
+        if ep >= 15 && get_cmp_body(ep - 15).contains("this._userId=e") {
+            add(Direction::ToServer, composers[ep - 15].0, "AssignRights");
+        }
+        if ep >= 14 && get_cmp_body(ep - 14).contains("for(let r of e)this._data.push(r)") {
+            add(Direction::ToServer, composers[ep - 14].0, "RemoveRights");
+        }
+        if ep >= 12 && get_cmp_body(ep - 12).contains("=[e,r]") {
+            add(Direction::ToServer, composers[ep - 12].0, "LetUserIn");
+        }
+        if ep >= 11 && get_cmp_body(ep - 11).contains("constructor(e){this._data.push(e)}") {
+            add(Direction::ToServer, composers[ep - 11].0, "RemoveAllRights");
+        }
+        if ep >= 10 && get_cmp_body(ep - 10).contains("constructor(e,r,t=0){this._userId=e") {
+            add(
+                Direction::ToServer,
+                composers[ep - 10].0,
+                "BanUserWithDuration",
+            );
+        }
+        if ep >= 9 && get_cmp_body(ep - 9).contains("constructor(e,r,t=0){this._userId=e") {
+            add(Direction::ToServer, composers[ep - 9].0, "MuteUser");
+        }
+        if ep >= 8 && get_cmp_body(ep - 8).contains("getMessageArray(){return[]}") {
+            add(Direction::ToServer, composers[ep - 8].0, "MuteAllInRoom");
+        }
+        if ep >= 7 && get_cmp_body(ep - 7).contains("constructor(e,r=0){this._userId=e") {
+            add(
+                Direction::ToServer,
+                composers[ep - 7].0,
+                "UnbanUserFromRoom",
+            );
+        }
+        if ep >= 6 && get_cmp_body(ep - 6).contains("constructor(e){") {
+            add(
+                Direction::ToServer,
+                composers[ep - 6].0,
+                "GetSelectedBadges",
+            );
+        }
+        if ep >= 5 && get_cmp_body(ep - 5).contains("getMessageArray()") {
+            add(Direction::ToServer, composers[ep - 5].0, "GetIgnoredUsers");
+        }
+        if ep >= 4 && get_cmp_body(ep - 4).contains("constructor(e,r){") {
+            add(
+                Direction::ToServer,
+                composers[ep - 4].0,
+                "GetHabboGroupDetails",
+            );
         }
     }
 
@@ -1079,6 +1569,26 @@ pub fn extract_packet_info(script: &str) -> Option<PacketInfoManager> {
                 add(Direction::ToServer, id, "RemoveItemFromTrade");
             }
         }
+        if let Some(&(id, _)) = composers.get(tr + 7) {
+            if get_cmp_body(tr + 7).contains("getMessageArray(){return[]}") {
+                add(Direction::ToServer, id, "GetPetInventory");
+            }
+        }
+        if let Some(&(id, _)) = composers.get(tr + 8) {
+            if get_cmp_body(tr + 8).contains("getMessageArray(){return[]}") {
+                add(Direction::ToServer, id, "GetBotInventory");
+            }
+        }
+        if let Some(&(id, _)) = composers.get(tr + 12) {
+            if get_cmp_body(tr + 12).contains("getMessageArray(){return[]}") {
+                add(Direction::ToServer, id, "GetCreditsInfo");
+            }
+        }
+        if let Some(&(id, _)) = composers.get(tr + 13) {
+            if get_cmp_body(tr + 13).contains("getMessageArray(){return[]}") {
+                add(Direction::ToServer, id, "GetWardrobe");
+            }
+        }
     }
 
     // Messenger composers block (CMP[8..22] verified by constructor signatures)
@@ -1126,6 +1636,16 @@ pub fn extract_packet_info(script: &str) -> Option<PacketInfoManager> {
         if let Some(&(id, _)) = composers.get(c + 4) {
             if get_cmp_body(c + 4).contains("getMessageArray(){return[]}") {
                 add(Direction::ToServer, id, "CancelTyping");
+            }
+        }
+        if let Some(&(id, _)) = composers.get(c + 5) {
+            if get_cmp_body(c + 5).contains("constructor(e){") {
+                add(Direction::ToServer, id, "Sign");
+            }
+        }
+        if let Some(&(id, _)) = composers.get(c + 6) {
+            if get_cmp_body(c + 6).contains("constructor(e){") {
+                add(Direction::ToServer, id, "ChangeMotto");
             }
         }
     }
@@ -1180,27 +1700,67 @@ pub fn extract_packet_info(script: &str) -> Option<PacketInfoManager> {
         }
     }
 
-    if let Some(bg) = bg_color_idx {
-        if bg >= 12 && get_cmp_body(bg - 12).contains("constructor(e,r=0){") {
-            add(Direction::ToServer, composers[bg - 12].0, "UseWallItem");
+    if let Some(fp) = floor_props_idx {
+        if fp >= 15 && get_cmp_body(fp - 15).contains("constructor(e){") {
+            add(
+                Direction::ToServer,
+                composers[fp - 15].0,
+                "RoomDimmerGetPresets",
+            );
         }
-        if bg >= 7 && get_cmp_body(bg - 7).contains("getMessageArray(){return[]}") {
-            add(Direction::ToServer, composers[bg - 7].0, "Quit");
+        if fp >= 14 && get_cmp_body(fp - 14).contains("constructor(e,r,t,i,s,o){") {
+            add(
+                Direction::ToServer,
+                composers[fp - 14].0,
+                "RoomDimmerSavePreset",
+            );
         }
-        if bg >= 5 && get_cmp_body(bg - 5).contains("this._location=r") {
-            add(Direction::ToServer, composers[bg - 5].0, "PlacePostIt");
+        if fp >= 13 && get_cmp_body(fp - 13).contains("constructor(e){") {
+            add(
+                Direction::ToServer,
+                composers[fp - 13].0,
+                "RoomDimmerChangeState",
+            );
         }
-        if bg >= 1 && get_cmp_body(bg - 1).contains("constructor(e,r){") {
-            add(Direction::ToServer, composers[bg - 1].0, "SetMannequinName");
+        if fp >= 12 && get_cmp_body(fp - 12).contains("constructor(e,r=0){") {
+            add(Direction::ToServer, composers[fp - 12].0, "UseWallItem");
+        }
+        if fp >= 10 && get_cmp_body(fp - 10).contains("constructor(e,r=\"\",t=\"\")") {
+            add(Direction::ToServer, composers[fp - 10].0, "SetItemData");
+        }
+        if fp >= 9 && get_cmp_body(fp - 9).contains("constructor(e){") {
+            add(Direction::ToServer, composers[fp - 9].0, "GetItemData");
+        }
+        if fp >= 6 && get_cmp_body(fp - 6).contains("getMessageArray(){return[]}") {
+            add(Direction::ToServer, composers[fp - 6].0, "Quit");
+        }
+        if fp >= 5 && get_cmp_body(fp - 5).contains("this._location=r") {
+            add(Direction::ToServer, composers[fp - 5].0, "PlacePostIt");
+        }
+        if fp >= 4 && get_cmp_body(fp - 4).contains("this._location=r") {
+            add(
+                Direction::ToServer,
+                composers[fp - 4].0,
+                "AddSpamWallPostIt",
+            );
+        }
+        if let Some(&(id, _)) = composers.get(fp + 1) {
+            if get_cmp_body(fp + 1).contains("getMessageArray(){return[]}") {
+                add(Direction::ToServer, id, "GetOccupiedTiles");
+            }
+        }
+        if let Some(&(id, _)) = composers.get(fp + 2) {
+            if get_cmp_body(fp + 2).contains("getMessageArray(){return[]}") {
+                add(Direction::ToServer, id, "GetRoomEntryTile");
+            }
         }
     }
 
     if let Some(d) = dance_idx {
-        if d >= 1 && get_cmp_body(d - 1).contains("constructor(e){") {
-            add(Direction::ToServer, composers[d - 1].0, "AvatarExpression");
-        }
         if let Some(&(id, _)) = composers.get(d + 1) {
-            add(Direction::ToServer, id, "Sign");
+            if get_cmp_body(d + 1).contains("constructor(e){") {
+                add(Direction::ToServer, id, "AvatarExpression");
+            }
         }
         if let Some(&(id, _)) = composers.get(d + 2) {
             if get_cmp_body(d + 2).contains("=e|0") {
@@ -1233,27 +1793,105 @@ pub fn extract_packet_info(script: &str) -> Option<PacketInfoManager> {
             add(Direction::ToServer, id, "ThrowDice");
         }
     }
-    if let Some(bg) = bg_color_idx {
-        if bg >= 15 && get_cmp_body(bg - 15).contains("constructor(e){") {
-            add(
-                Direction::ToServer,
-                composers[bg - 15].0,
-                "RoomDimmerGetPresets",
-            );
+
+    // IgnoreUser & UnignoreUser via exact method anchors
+    for (needle, name) in [
+        ("ignoreUser(e){", "IgnoreUser"),
+        ("unignoreUser(e){", "UnignoreUser"),
+    ] {
+        if let Some(pos) = script.find(needle) {
+            let end = (pos + 120).min(script.len());
+            let seg = &script[pos..end];
+            if let Some(p) = seg.find("send(new ") {
+                if let Some((cls, _)) = read_ident_at(seg.as_bytes(), p + "send(new ".len()) {
+                    if let Some(&(_, id)) = cmp_by_cls.get(cls) {
+                        add(Direction::ToServer, id, name);
+                    }
+                }
+            }
         }
-        if bg >= 14 && get_cmp_body(bg - 14).contains("constructor(e,r,t,i,s,o){") {
-            add(
-                Direction::ToServer,
-                composers[bg - 14].0,
-                "RoomDimmerSavePreset",
-            );
+    }
+
+    // RespectUser & ReplenishRespect via replenishRespect() anchor
+    if let Some(pos) = script.find("replenishRespect(){this.send(new ") {
+        let cstart = pos + "replenishRespect(){this.send(new ".len();
+        if let Some((cls, _)) = read_ident_at(script.as_bytes(), cstart) {
+            if let Some(&(idx, id)) = cmp_by_cls.get(cls) {
+                add(Direction::ToServer, id, "ReplenishRespect");
+                if idx >= 1 && get_cmp_body(idx - 1).contains("constructor(e){this._data.push(e)}")
+                {
+                    add(Direction::ToServer, composers[idx - 1].0, "RespectUser");
+                }
+            }
         }
-        if bg >= 13 && get_cmp_body(bg - 13).contains("constructor(e){") {
-            add(
-                Direction::ToServer,
-                composers[bg - 13].0,
-                "RoomDimmerChangeState",
-            );
+    }
+
+    // LatencyPingRequest & LatencyPingReport near "latencytest.interval"
+    if let Some(pos) = script.find("latencytest.interval") {
+        let end = (pos + 2500).min(script.len());
+        let seg = &script[pos..end];
+        let mut p = 0usize;
+        while let Some(rel) = seg[p..].find("new ") {
+            let cstart = p + rel + 4;
+            if let Some((cls, next)) = read_ident_at(seg.as_bytes(), cstart) {
+                if seg.as_bytes().get(next) == Some(&b'(') {
+                    if let Some(&(idx, id)) = cmp_by_cls.get(cls) {
+                        let cb = get_cmp_body(idx);
+                        if cb.contains("constructor(e){this._id=e}") {
+                            add(Direction::ToServer, id, "LatencyPingRequest");
+                        } else if cb.contains("constructor(e,r,t){") {
+                            add(Direction::ToServer, id, "LatencyPingReport");
+                        }
+                    }
+                }
+                p = next;
+            } else {
+                p = cstart;
+            }
+        }
+    }
+
+    // NewNavigator outgoing composers anchored near "savedsearch.add"
+    if let Some(pos) = script.find("\"savedsearch.add") {
+        let start = pos.saturating_sub(140);
+        let seg = &script[start..pos];
+        if let Some(p) = seg.rfind("send(new ") {
+            if let Some((cls, _)) = read_ident_at(seg.as_bytes(), p + "send(new ".len()) {
+                if let Some(&(idx, id)) = cmp_by_cls.get(cls) {
+                    if idx >= 1 && get_cmp_body(idx - 1).contains("constructor(e,r){") {
+                        add(
+                            Direction::ToServer,
+                            composers[idx - 1].0,
+                            "NewNavigatorSearch",
+                        );
+                    }
+                    add(Direction::ToServer, id, "NavigatorAddSavedSearch");
+                    if let Some(&(next_id, _)) = composers.get(idx + 1) {
+                        add(Direction::ToServer, next_id, "NavigatorDeleteSavedSearch");
+                    }
+                    if let Some(&(next_id, _)) = composers.get(idx + 2) {
+                        add(
+                            Direction::ToServer,
+                            next_id,
+                            "NavigatorAddCollapsedCategory",
+                        );
+                    }
+                    if let Some(&(next_id, _)) = composers.get(idx + 3) {
+                        add(
+                            Direction::ToServer,
+                            next_id,
+                            "NavigatorRemoveCollapsedCategory",
+                        );
+                    }
+                    if let Some(&(next_id, _)) = composers.get(idx + 4) {
+                        add(
+                            Direction::ToServer,
+                            next_id,
+                            "NavigatorSetSearchCodeViewMode",
+                        );
+                    }
+                }
+            }
         }
     }
 
@@ -1284,6 +1922,34 @@ pub fn extract_packet_info(script: &str) -> Option<PacketInfoManager> {
     if entries.is_empty() {
         return None;
     }
+
+    // Register every remaining valid header from `this.events` and `this.composers` without a name
+    // so PacketSafety matches Flash's full Sulek database and never blocks legitimate extension packets.
+    for &(id, _) in &events {
+        if seen_ids.insert((Direction::ToClient, id)) {
+            entries.push(PacketInfo {
+                header: id,
+                hash: None,
+                name: None,
+                structure: None,
+                direction: Direction::ToClient,
+                source: "Sulek".into(),
+            });
+        }
+    }
+    for &(id, _) in &composers {
+        if seen_ids.insert((Direction::ToServer, id)) {
+            entries.push(PacketInfo {
+                header: id,
+                hash: None,
+                name: None,
+                structure: None,
+                direction: Direction::ToServer,
+                source: "Sulek".into(),
+            });
+        }
+    }
+
     Some(PacketInfoManager::new(version, entries))
 }
 
@@ -1762,20 +2428,17 @@ class HabboMessages{constructor(){
             let t0 = std::time::Instant::now();
             let real_info = extract_packet_info(&real_js).expect("extract real classic-js");
             let elapsed = t0.elapsed();
+            let named_count = real_info
+                .entries()
+                .iter()
+                .filter(|entry| entry.name.is_some())
+                .count();
             eprintln!(
-                "Extracted {} packets for {} in {:?}",
+                "Extracted {named_count} named / {} total packets for {} in {:?}",
                 real_info.entries().len(),
                 real_info.version,
                 elapsed
             );
-            for e in real_info.entries() {
-                eprintln!(
-                    "  {:?} {:4} => {}",
-                    e.direction,
-                    e.header,
-                    e.name.as_deref().unwrap_or("")
-                );
-            }
             assert_eq!(real_info.version, "114_classic-js-a1a5852f502f");
             assert_eq!(
                 real_info
@@ -1975,7 +2638,176 @@ class HabboMessages{constructor(){
                     .map(|p| p.header),
                 Some(3599)
             );
-            assert!(real_info.entries().len() >= 180);
+            assert_eq!(
+                real_info
+                    .by_name(Direction::ToServer, "UpdateFloorProperties")
+                    .map(|p| p.header),
+                Some(1802)
+            );
+            assert_eq!(
+                real_info
+                    .by_name(Direction::ToServer, "SetRoomBackgroundColorData")
+                    .map(|p| p.header),
+                Some(2394)
+            );
+            assert_eq!(
+                real_info
+                    .by_name(Direction::ToServer, "SetAreaHideData")
+                    .map(|p| p.header),
+                Some(2144)
+            );
+            assert_eq!(
+                real_info
+                    .by_name(Direction::ToServer, "Pong")
+                    .map(|p| p.header),
+                Some(819)
+            );
+            assert_eq!(
+                real_info
+                    .by_name(Direction::ToServer, "InfoRetrieve")
+                    .map(|p| p.header),
+                Some(3588)
+            );
+            assert_eq!(
+                real_info
+                    .by_name(Direction::ToServer, "Quit")
+                    .map(|p| p.header),
+                Some(3310)
+            );
+            assert_eq!(
+                real_info
+                    .by_name(Direction::ToServer, "Sign")
+                    .map(|p| p.header),
+                Some(1647)
+            );
+            assert_eq!(
+                real_info
+                    .by_name(Direction::ToServer, "AvatarExpression")
+                    .map(|p| p.header),
+                Some(2777)
+            );
+            assert_eq!(
+                real_info
+                    .by_name(Direction::ToServer, "ChangeMotto")
+                    .map(|p| p.header),
+                Some(1841)
+            );
+            assert_eq!(
+                real_info
+                    .by_name(Direction::ToServer, "KickUser")
+                    .map(|p| p.header),
+                Some(122)
+            );
+            assert_eq!(
+                real_info
+                    .by_name(Direction::ToServer, "AssignRights")
+                    .map(|p| p.header),
+                Some(2644)
+            );
+            assert_eq!(
+                real_info
+                    .by_name(Direction::ToServer, "RemoveRights")
+                    .map(|p| p.header),
+                Some(3483)
+            );
+            assert_eq!(
+                real_info
+                    .by_name(Direction::ToServer, "BanUserWithDuration")
+                    .map(|p| p.header),
+                Some(1545)
+            );
+            assert_eq!(
+                real_info
+                    .by_name(Direction::ToServer, "MuteUser")
+                    .map(|p| p.header),
+                Some(3928)
+            );
+            assert_eq!(
+                real_info
+                    .by_name(Direction::ToServer, "GetSelectedBadges")
+                    .map(|p| p.header),
+                Some(2723)
+            );
+            assert_eq!(
+                real_info
+                    .by_name(Direction::ToServer, "LatencyPingRequest")
+                    .map(|p| p.header),
+                Some(2103)
+            );
+            assert_eq!(
+                real_info
+                    .by_name(Direction::ToClient, "Ping")
+                    .map(|p| p.header),
+                Some(2660)
+            );
+            assert_eq!(
+                real_info
+                    .by_name(Direction::ToClient, "LatencyPingResponse")
+                    .map(|p| p.header),
+                Some(636)
+            );
+            assert_eq!(
+                real_info
+                    .by_name(Direction::ToClient, "OpenConnection")
+                    .map(|p| p.header),
+                Some(3584)
+            );
+            assert_eq!(
+                real_info
+                    .by_name(Direction::ToClient, "CloseConnection")
+                    .map(|p| p.header),
+                Some(1522)
+            );
+            assert_eq!(
+                real_info
+                    .by_name(Direction::ToClient, "RoomSettingsData")
+                    .map(|p| p.header),
+                Some(623)
+            );
+            assert_eq!(
+                real_info
+                    .by_name(Direction::ToClient, "CreditBalance")
+                    .map(|p| p.header),
+                Some(1729)
+            );
+            assert_eq!(
+                real_info
+                    .by_name(Direction::ToClient, "HabboBroadcast")
+                    .map(|p| p.header),
+                Some(268)
+            );
+            assert_eq!(
+                real_info
+                    .by_name(Direction::ToClient, "NotificationDialog")
+                    .map(|p| p.header),
+                Some(2489)
+            );
+            assert_eq!(
+                real_info
+                    .by_name(Direction::ToClient, "MOTDNotification")
+                    .map(|p| p.header),
+                Some(731)
+            );
+            assert_eq!(
+                real_info
+                    .by_name(Direction::ToClient, "ExtendedProfile")
+                    .map(|p| p.header),
+                Some(1905)
+            );
+            assert_eq!(
+                real_info
+                    .by_name(Direction::ToClient, "HabboUserBadges")
+                    .map(|p| p.header),
+                Some(3240)
+            );
+            assert_eq!(
+                real_info
+                    .by_name(Direction::ToClient, "NavigatorSearchResultBlocks")
+                    .map(|p| p.header),
+                Some(2678)
+            );
+            assert!(named_count >= 300);
+            assert!(real_info.entries().len() >= 1200);
         }
     }
 }
