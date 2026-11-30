@@ -353,6 +353,8 @@ fn parse_cli_args(args: &[String]) -> LaunchArgs {
 
 fn main() -> eframe::Result<()> {
     gearth_rust::update_checker::cleanup_old_binary();
+    #[cfg(feature = "web")]
+    let _ = gearth_rust::classic_js_asar::restore_stale_electron_backups();
     let initial_title = format!(
         "G-Earth 1.5.4-beta-29 (G-Earth-Rust · {})",
         gearth_rust::update_checker::current_build_tag()
@@ -3609,7 +3611,7 @@ impl Desktop {
             )
         } else if self.classic_js {
             format!(
-                "Classic HTML5 proxy listening on {}; open or reload (Ctrl+F5) https://www.habbo.fi/hotel",
+                "Classic HTML5 proxy listening on {}; open/reload in browser (Ctrl+F5) or launch Classic HTML5 via Habbo Launcher",
                 proxy.address
             )
         } else {

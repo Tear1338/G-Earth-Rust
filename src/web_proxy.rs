@@ -1411,6 +1411,14 @@ impl WebProxy {
         let (stop, shutdown) = oneshot::channel();
         let (ready, started) = mpsc::sync_channel(1);
         let worker = thread::spawn(move || {
+            let electron_session: Option<
+                Arc<Mutex<crate::classic_js_asar::ClassicElectronSession>>,
+            > = actor.options.classic_js_mode.then(|| {
+                let token_hex = crate::classic_js::token_to_hex(&actor.options.classic_js_token);
+                Arc::new(Mutex::new(
+                    crate::classic_js_asar::ClassicElectronSession::new(token_hex),
+                ))
+            });
             let result = (|| -> io::Result<()> {
                 let runtime = tokio::runtime::Builder::new_multi_thread()
                     .worker_threads(2)
@@ -1424,11 +1432,65 @@ impl WebProxy {
             if let Some(socks)=actor.options.upstream_socks.clone(){builder=builder.with_upstream_dialer(crate::web_socks::dialer(socks));}
             let proxy=builder.build().map_err(io::Error::other)?;
             let flush_actor=actor.clone(); tokio::spawn(async move { while !flush_actor.stop.load(Ordering::Acquire) { flush_actor.events.flush(); tokio::time::sleep(Duration::from_millis(5)).await; } });
+            if let Some(electron) = electron_session.clone() {
+                let el_actor = actor.clone();
+                tokio::spawn(async move {
+                    let mut warned_locked = false;
+                    loop {
+                        if el_actor.stop.load(Ordering::Acquire) {
+                            break;
+                        }
+                        let el_ref = electron.clone();
+                        let report = tokio::task::spawn_blocking(move || {
+                            el_ref.lock().ok().map(|mut guard| guard.sync())
+                        })
+                        .await
+                        .ok()
+                        .flatten();
+                        if let Some(report) = report {
+                            if let Some(info) = report.packet_info {
+                                let extracted_count = info.entries().len();
+                                let named_count = info
+                                    .entries()
+                                    .iter()
+                                    .filter(|entry| entry.name.is_some())
+                                    .count();
+                                if let Ok(mut slot) = el_actor.classic_js_packet_info.lock() {
+                                    if slot.is_none() {
+                                        *slot = Some(info);
+                                    }
+                                }
+                                let _ = el_actor.events.try_send(Event::Status(format!(
+                                    "Classic HTML5 Launcher ready ({named_count} named / {extracted_count} total packet IDs extracted); launch Habbo Classic from Habbo Launcher or browser"
+                                )));
+                            } else if !report.newly_patched.is_empty() {
+                                let _ = el_actor.events.try_send(Event::Status(
+                                    "Classic HTML5 Launcher patched; launch Habbo Classic from Habbo Launcher or browser".into(),
+                                ));
+                            }
+                            if !report.locked.is_empty() && !warned_locked {
+                                warned_locked = true;
+                                let _ = el_actor.events.try_send(Event::Status(
+                                    "Classic HTML5 Launcher is already open — close Habbo Classic and relaunch it from Habbo Launcher so G-Earth can attach".into(),
+                                ));
+                            } else if report.locked.is_empty() {
+                                warned_locked = false;
+                            }
+                        }
+                        tokio::time::sleep(Duration::from_secs(2)).await;
+                    }
+                });
+            }
             let _=ready.send(());let _=actor.events.try_send(Event::Listening(address));tokio::select!{result=proxy.start()=>result.map_err(io::Error::other),_=shutdown=>Ok(())}
         });
                 runtime.shutdown_timeout(Duration::from_secs(1));
                 result
             })();
+            if let Some(electron) = electron_session {
+                if let Ok(mut guard) = electron.lock() {
+                    guard.restore_all();
+                }
+            }
             if let Err(e) = result {
                 let _ = actor.events.try_send(Event::Error(e.to_string()));
             }
