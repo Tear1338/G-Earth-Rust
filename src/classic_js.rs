@@ -2249,12 +2249,74 @@ fn find_set_encryption_definition(source: &str) -> io::Result<(usize, String, St
     }
 }
 
-/// Patch `HabboAirLauncher.browser.js` so that:
-/// 1. Browser WebSocket does not require the local proxy to echo `Sec-WebSocket-Protocol`
+/// Patch `ByteArray.readUTFBytes(e=this.bytesAvailable){return <dec>.decode(<expr>)}` so that
+/// valid UTF-8 decodes identically as UTF-8, while raw ISO-8859-1 / Windows-1252 strings sent by
+/// legacy Java/G-Earth extensions (`HPacket.appendString`) fall back cleanly to `windows-1252`
+/// instead of rendering `` (`U+FFFD`), matching Adobe AIR / Flash `ByteArray.readUTF()`.
+fn patch_read_utf_bytes_latin1_fallback(source: &str) -> String {
+    let needle = "readUTFBytes(";
+    let bytes = source.as_bytes();
+    let mut matches: Vec<(usize, usize, String)> = Vec::new();
+    let mut search_from = 0usize;
+
+    while let Some(rel) = source[search_from..].find(needle) {
+        let start = search_from + rel;
+        let mut cursor = start + needle.len();
+        let param_start = cursor;
+        while cursor < bytes.len() && is_js_ident_byte(bytes[cursor]) {
+            cursor += 1;
+        }
+        let suffix = "=this.bytesAvailable){return ";
+        if cursor > param_start && source[cursor..].starts_with(suffix) {
+            let body_open = cursor + "=this.bytesAvailable)".len();
+            cursor += suffix.len();
+            let dec_start = cursor;
+            while cursor < bytes.len() && is_js_ident_byte(bytes[cursor]) {
+                cursor += 1;
+            }
+            if cursor > dec_start && source[cursor..].starts_with(".decode(") {
+                let expr_start = cursor + ".decode(".len();
+                let mut depth = 1usize;
+                let mut p = expr_start;
+                while p < bytes.len() && depth > 0 {
+                    match bytes[p] {
+                        b'(' => depth += 1,
+                        b')' => depth -= 1,
+                        _ => {}
+                    }
+                    p += 1;
+                }
+                if depth == 0 && bytes.get(p) == Some(&b'}') {
+                    let expr = source[expr_start..p - 1].to_owned();
+                    matches.push((body_open, p + 1, expr));
+                }
+            }
+        }
+        search_from = start + needle.len();
+    }
+
+    if matches.len() != 1 {
+        return source.to_owned();
+    }
+    let (body_open, body_close_after, expr) = matches.pop().unwrap();
+    let replacement = format!(
+        "{{const __gV={expr};try{{return(globalThis.__gU8??=new TextDecoder(\"utf-8\",{{fatal:!0}})).decode(__gV)}}catch{{return(globalThis.__gL1??=new TextDecoder(\"windows-1252\")).decode(__gV)}}}}"
+    );
+    let mut out = String::with_capacity(source.len() + replacement.len());
+    out.push_str(&source[..body_open]);
+    out.push_str(&replacement);
+    out.push_str(&source[body_close_after..]);
+    out
+}
+
+/// Patch `HabboAirLauncher.browser.js` / `HabboAirLauncher.app.js` so that:
+/// 1. Client WebSocket does not require the local proxy to echo `Sec-WebSocket-Protocol`
 ///    (the proxy injects `Sec-WebSocket-Protocol: habbo-classic` upstream instead).
 /// 2. `SocketConnection.setEncryption(outCipher, inCipher)` synchronously transmits the
 ///    initialized 256-byte RC4 S-boxes in-band over the active WebSocket using an
 ///    authenticated per-session control frame that the proxy strips before forwarding.
+/// 3. `ByteArray.readUTFBytes` falls back to `windows-1252` when a string is not valid UTF-8,
+///    fixing `` accents in legacy ISO-8859-1 extension packets (e.g. G-Presets whispers).
 pub fn patch_launcher_js(source: &str, token_hex: &str) -> io::Result<String> {
     if token_hex.len() != 64 || !token_hex.bytes().all(|b| b.is_ascii_hexdigit()) {
         return Err(io::Error::new(
@@ -2280,7 +2342,7 @@ pub fn patch_launcher_js(source: &str, token_hex: &str) -> io::Result<String> {
     out.push_str(&patched_subproto[..insert_at]);
     out.push_str(&hook);
     out.push_str(&patched_subproto[insert_at..]);
-    Ok(out)
+    Ok(patch_read_utf_bytes_latin1_fallback(&out))
 }
 
 /// Synchronized RC4 stream codec for Habbo Classic HTML5 WebSocket connections.
@@ -2433,7 +2495,7 @@ mod tests {
 
     #[test]
     fn patches_subprotocol_and_set_encryption_hook_cleanly() {
-        let sample = r#"class P1{static _x="habbo-classic";}class Conn{setEncryption(e,r){this.o=e,this.i=r}call(){r.setEncryption(c,d)}}"#;
+        let sample = r#"class P1{static _x="habbo-classic";}class Conn{setEncryption(e,r){this.o=e,this.i=r}call(){r.setEncryption(c,d)}}class BA{readUTFBytes(e=this.bytesAvailable){return oNe.decode(this.readBytesView(Ije(e,this.bytesAvailable)))}readMultiByte(){}}"#;
         let token = token_to_hex(&[0xab; 32]);
         let patched = patch_launcher_js(sample, &token).unwrap();
         assert!(!patched.contains("\"habbo-classic\""));
@@ -2441,6 +2503,9 @@ mod tests {
         assert!(patched.contains("setEncryption(e,r){try{"));
         assert!(patched.contains(&token));
         assert!(patched.contains("r.setEncryption(c,d)"));
+        assert!(patched.contains(
+            r#"readUTFBytes(e=this.bytesAvailable){const __gV=this.readBytesView(Ije(e,this.bytesAvailable));try{return(globalThis.__gU8??=new TextDecoder("utf-8",{fatal:!0})).decode(__gV)}catch{return(globalThis.__gL1??=new TextDecoder("windows-1252")).decode(__gV)}}readMultiByte(){}"#
+        ));
     }
 
     #[test]

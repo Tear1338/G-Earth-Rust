@@ -702,6 +702,7 @@ mod tests {
 
         let token = crate::classic_js::token_to_hex(&[0x33; 32]);
         let patched = crate::classic_js::patch_launcher_js(js_str, &token).expect("patch app.js");
+        assert!(patched.contains("windows-1252"));
         let rebuilt =
             rebuild_asar_with_replacement(&bytes, ELECTRON_APP_JS_PATH, patched.as_bytes())
                 .expect("rebuild real ASAR");
