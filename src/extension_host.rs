@@ -1496,8 +1496,103 @@ pub fn discover_installed_files(extensions_dir: &Path) -> Vec<std::path::PathBuf
     files
 }
 
+/// Terminate a spawned extension process (and its child process tree on Windows)
+/// and wait for it to exit so locked `.jar` / `.exe` files can be removed cleanly.
+pub fn kill_extension_process(child: &mut Child) {
+    #[cfg(windows)]
+    {
+        use std::os::windows::process::CommandExt;
+        let pid = child.id().to_string();
+        let _ = Command::new("taskkill")
+            .args(["/PID", &pid, "/T", "/F"])
+            .stdin(Stdio::null())
+            .stdout(Stdio::null())
+            .stderr(Stdio::null())
+            .creation_flags(0x08000000)
+            .status();
+    }
+    let _ = child.kill();
+    let _ = child.wait();
+}
+
+fn strip_installed_suffix(stem: &str) -> (&str, bool) {
+    if stem.len() > 13 {
+        let split = stem.len() - 13;
+        if stem.as_bytes()[split] == b'-'
+            && stem.as_bytes()[split + 1..]
+                .iter()
+                .all(|b| b.is_ascii_digit())
+        {
+            return (&stem[..split], true);
+        }
+    }
+    (stem, false)
+}
+
+fn logical_extension_key(path: &Path) -> Option<(String, String, bool)> {
+    let stem = path.file_stem()?.to_str()?;
+    let ext = path.extension()?.to_str()?;
+    let (base, has_suffix) = strip_installed_suffix(stem);
+    if base.is_empty() {
+        return None;
+    }
+    Some((
+        base.to_ascii_lowercase(),
+        ext.to_ascii_lowercase(),
+        has_suffix,
+    ))
+}
+
+fn files_have_identical_bytes(a: &Path, b: &Path) -> bool {
+    let Ok(ma) = std::fs::metadata(a) else {
+        return false;
+    };
+    let Ok(mb) = std::fs::metadata(b) else {
+        return false;
+    };
+    if ma.len() != mb.len() {
+        return false;
+    }
+    match (std::fs::read(a), std::fs::read(b)) {
+        (Ok(ba), Ok(bb)) => ba == bb,
+        _ => false,
+    }
+}
+
+/// Remove exact duplicate `<name>-<12digits>.<ext>` copies from `extensions_dir`,
+/// keeping the first copy of each identical file. Returns how many duplicates were deleted.
+pub fn deduplicate_installed_files(extensions_dir: &Path) -> usize {
+    let files = discover_installed_files(extensions_dir);
+    let mut kept: Vec<(String, String, u64, std::path::PathBuf)> = Vec::new();
+    let mut removed = 0usize;
+    for path in files {
+        let Some((base, ext, has_suffix)) = logical_extension_key(&path) else {
+            continue;
+        };
+        let Ok(meta) = std::fs::metadata(&path) else {
+            continue;
+        };
+        let size = meta.len();
+        if has_suffix
+            && kept.iter().any(|(kb, ke, ks, kp)| {
+                kb == &base && ke == &ext && *ks == size && files_have_identical_bytes(kp, &path)
+            })
+        {
+            if std::fs::remove_file(&path).is_ok() {
+                removed += 1;
+            }
+            continue;
+        }
+        kept.push((base, ext, size, path));
+    }
+    removed
+}
+
 /// Copy a standalone extension file into `extensions_dir` with a unique 12-digit suffix
 /// (matching beta-29 `NormalExtensionRunner.java`) so it auto-launches on future startups.
+///
+/// Reuses an existing installed copy when an identical file with the same base name is already
+/// present, and cleans up older copies with the same base name when upgrading, preventing duplicates.
 pub fn install_extension_file(
     extensions_dir: &Path,
     source_path: &Path,
@@ -1520,15 +1615,42 @@ pub fn install_extension_file(
     if source.parent() == Some(dest_dir.as_path()) {
         return Ok(source);
     }
-    let stem = source
+    let raw_stem = source
         .file_stem()
         .and_then(|s| s.to_str())
         .filter(|s| !s.is_empty())
         .unwrap_or("extension");
+    let (stem, _) = strip_installed_suffix(raw_stem);
+    let stem = if stem.is_empty() { "extension" } else { stem };
     let ext = source
         .extension()
         .and_then(|s| s.to_str())
         .ok_or_else(|| io::Error::new(io::ErrorKind::InvalidInput, "missing file extension"))?;
+
+    // Check existing installed files with the same logical name + extension to avoid duplicates.
+    let target_key = (stem.to_ascii_lowercase(), ext.to_ascii_lowercase());
+    let mut matching_existing = Vec::new();
+    for existing in discover_installed_files(&dest_dir) {
+        if let Some((eb, ee, _)) = logical_extension_key(&existing) {
+            if eb == target_key.0 && ee == target_key.1 {
+                matching_existing.push(existing);
+            }
+        }
+    }
+    if let Some(identical_idx) = matching_existing
+        .iter()
+        .position(|p| files_have_identical_bytes(p, &source))
+    {
+        let kept = matching_existing.remove(identical_idx);
+        for extra in matching_existing {
+            let _ = std::fs::remove_file(extra);
+        }
+        return Ok(kept);
+    }
+    for old in matching_existing {
+        let _ = std::fs::remove_file(old);
+    }
+
     let mut dest = None;
     for _ in 0..8 {
         let mut bytes = [0u8; 8];
@@ -1616,8 +1738,8 @@ fn normalize_launch_path(path: std::path::PathBuf) -> std::path::PathBuf {
 #[cfg(test)]
 mod launch_path_tests {
     use super::{
-        discover_installed_files, install_extension_file, is_installed_file,
-        is_supported_extension_file, normalize_launch_path, uninstall_installed,
+        deduplicate_installed_files, discover_installed_files, install_extension_file,
+        is_installed_file, is_supported_extension_file, normalize_launch_path, uninstall_installed,
     };
     use std::path::{Path, PathBuf};
 
@@ -1685,12 +1807,31 @@ mod launch_path_tests {
         let found = discover_installed_files(&ext_dir);
         assert_eq!(found, vec![installed.clone()]);
 
+        // Installing the same source file again must reuse the existing installed copy (no duplicates!).
+        let reused = install_extension_file(&ext_dir, &src_file).unwrap();
+        assert_eq!(reused, installed);
+        assert_eq!(discover_installed_files(&ext_dir).len(), 1);
+
+        // Pre-existing duplicate copies on disk are cleaned up automatically by deduplicate_installed_files.
+        let dup1 = ext_dir.join("QXScripter-111111111111.exe");
+        let dup2 = ext_dir.join("QXScripter-222222222222.exe");
+        std::fs::write(&dup1, b"MZ-test").unwrap();
+        std::fs::write(&dup2, b"MZ-test").unwrap();
+        assert_eq!(deduplicate_installed_files(&ext_dir), 2);
+        assert_eq!(discover_installed_files(&ext_dir).len(), 1);
+
+        // Installing a newer version replaces the previous installed copy instead of duplicating.
+        std::fs::write(&src_file, b"MZ-test-v2").unwrap();
+        let upgraded = install_extension_file(&ext_dir, &src_file).unwrap();
+        assert_eq!(discover_installed_files(&ext_dir), vec![upgraded.clone()]);
+        let fname = upgraded.file_name().unwrap().to_str().unwrap().to_owned();
+
         // Path traversal must be rejected.
         assert!(uninstall_installed(&ext_dir, "../src/QXScripter.exe").is_err());
         assert!(!is_installed_file(&ext_dir, "../src/QXScripter.exe"));
 
         assert!(uninstall_installed(&ext_dir, &fname).unwrap());
-        assert!(!installed.exists());
+        assert!(!upgraded.exists());
         assert!(discover_installed_files(&ext_dir).is_empty());
 
         let _ = std::fs::remove_dir_all(&base);

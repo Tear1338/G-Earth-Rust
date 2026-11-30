@@ -295,7 +295,7 @@ impl StoreUi {
         java: &Path,
         i18n: &I18n,
         status: &mut String,
-        processes: &mut Vec<Child>,
+        processes: &mut Vec<(Option<String>, Child)>,
     ) {
         if self.overview_icons.is_none() {
             self.overview_icons = Some(OverviewIcons::load(ui.ctx()));
@@ -340,7 +340,7 @@ impl StoreUi {
                                     java,
                                 ) {
                                     Ok(process) => {
-                                        processes.push(process);
+                                        processes.push((Some(filename.to_owned()), process));
                                         let msg = format!(
                                             "Installed & launched {} {}",
                                             record.title, record.version
@@ -2950,6 +2950,16 @@ impl StoreUi {
                             let _ = host.disconnect(ext.id);
                         }
                     }
+                    if !dir_name.is_empty() {
+                        processes.retain_mut(|(fname, child)| {
+                            if fname.as_deref() == Some(dir_name) {
+                                gearth_rust::extension_host::kill_extension_process(child);
+                                false
+                            } else {
+                                true
+                            }
+                        });
+                    }
                 }
                 let root = self.root.clone();
                 let (sender, receiver) = mpsc::channel();
@@ -2996,23 +3006,34 @@ impl StoreUi {
                         .file_name()
                         .and_then(|name| name.to_str())
                         .unwrap_or("");
-                    match host.launch_command(
-                        &record.command,
-                        &record.directory.join("extension"),
-                        filename,
-                        &record.title,
-                        java,
-                    ) {
-                        Ok(process) => {
-                            processes.push(process);
-                            let msg = format!("Launched {} {}", record.title, record.version);
-                            *status = msg.clone();
-                            self.notice = Some((msg, false));
-                        }
-                        Err(error) => {
-                            let msg = error.to_string();
-                            *status = msg.clone();
-                            self.notice = Some((msg, true));
+                    let already_running = !filename.is_empty()
+                        && host
+                            .extensions()
+                            .iter()
+                            .any(|e| e.info.file.as_deref() == Some(filename));
+                    if already_running {
+                        let msg = format!("{} is already running", record.title);
+                        *status = msg.clone();
+                        self.notice = Some((msg, false));
+                    } else {
+                        match host.launch_command(
+                            &record.command,
+                            &record.directory.join("extension"),
+                            filename,
+                            &record.title,
+                            java,
+                        ) {
+                            Ok(process) => {
+                                processes.push((Some(filename.to_owned()), process));
+                                let msg = format!("Launched {} {}", record.title, record.version);
+                                *status = msg.clone();
+                                self.notice = Some((msg, false));
+                            }
+                            Err(error) => {
+                                let msg = error.to_string();
+                                *status = msg.clone();
+                                self.notice = Some((msg, true));
+                            }
                         }
                     }
                 }

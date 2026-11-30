@@ -381,6 +381,9 @@ enum Tab {
     Extra,
     Info,
 }
+type LaunchedExtension = (Option<String>, Child);
+type ExtensionUninstallOutcome = (String, String, bool, std::io::Result<bool>);
+
 struct Desktop {
     tab: Tab,
     always_on_top: bool,
@@ -493,9 +496,11 @@ struct Desktop {
     extension_path: String,
     extension_install_permanent: bool,
     extensions_autostarted: bool,
-    extension_autostart_rx: Option<Receiver<std::io::Result<Child>>>,
-    extension_processes: Vec<Child>,
-    extension_launch_task: Option<Receiver<std::io::Result<Child>>>,
+    extension_autostart_rx: Option<Receiver<std::io::Result<LaunchedExtension>>>,
+    extension_processes: Vec<LaunchedExtension>,
+    extension_launch_task: Option<Receiver<std::io::Result<LaunchedExtension>>>,
+    uninstalling_extensions: HashSet<String>,
+    extension_uninstall_rx: Vec<Receiver<ExtensionUninstallOutcome>>,
     extension_console: VecDeque<String>,
     known_installed_extensions: BTreeMap<String, gearth_rust::extension::ExtensionInfo>,
     confirm_uninstall_extension: bool,
@@ -1264,6 +1269,8 @@ impl Default for Desktop {
             extension_autostart_rx: None,
             extension_processes: Vec::new(),
             extension_launch_task: None,
+            uninstalling_extensions: HashSet::new(),
+            extension_uninstall_rx: Vec::new(),
             extension_console: VecDeque::new(),
             known_installed_extensions: BTreeMap::new(),
             confirm_uninstall_extension: true,
@@ -1642,7 +1649,13 @@ impl Desktop {
                     HostEvent::Error { id, text } => format!("#{id} [red]ERROR: {text}"),
                     HostEvent::Pending { id, info } => {
                         let title = info.title.clone();
-                        if let Some(allow) = self.remember_ext_approval {
+                        if info
+                            .file
+                            .as_deref()
+                            .is_some_and(|f| self.uninstalling_extensions.contains(f))
+                        {
+                            pending_auto_actions.push((id, false));
+                        } else if let Some(allow) = self.remember_ext_approval {
                             pending_auto_actions.push((id, allow));
                         } else if !self.pending_ext_approvals.iter().any(|(pid, _)| *pid == id) {
                             self.pending_ext_approvals.push_back((id, info));
@@ -1652,7 +1665,13 @@ impl Desktop {
                     HostEvent::Connected { id, info } => {
                         let title = info.title.clone();
                         self.pending_ext_approvals.retain(|(pid, _)| *pid != id);
-                        if let Some(fname) = &info.file {
+                        if info
+                            .file
+                            .as_deref()
+                            .is_some_and(|f| self.uninstalling_extensions.contains(f))
+                        {
+                            pending_auto_actions.push((id, false));
+                        } else if let Some(fname) = &info.file {
                             if gearth_rust::extension_host::is_installed_file(&ext_dir_poll, fname)
                             {
                                 self.known_installed_extensions
@@ -1688,8 +1707,8 @@ impl Desktop {
         }
         if let Some(task) = &self.extension_launch_task {
             match task.try_recv() {
-                Ok(Ok(child)) => {
-                    self.extension_processes.push(child);
+                Ok(Ok((fname, child))) => {
+                    self.extension_processes.push((fname, child));
                     self.status = self.i18n.text("rust.extensions.launched");
                     self.extension_launch_task = None;
                 }
@@ -1707,7 +1726,7 @@ impl Desktop {
             let mut disconnected = false;
             loop {
                 match rx.try_recv() {
-                    Ok(Ok(child)) => self.extension_processes.push(child),
+                    Ok(Ok((fname, child))) => self.extension_processes.push((fname, child)),
                     Ok(Err(e)) => {
                         if self.extension_console.len() == 512 {
                             self.extension_console.pop_front();
@@ -1726,8 +1745,33 @@ impl Desktop {
                 self.extension_autostart_rx = None;
             }
         }
+        let mut uninstall_done = Vec::new();
+        self.extension_uninstall_rx
+            .retain(|rx| match rx.try_recv() {
+                Ok(outcome) => {
+                    uninstall_done.push(outcome);
+                    false
+                }
+                Err(std::sync::mpsc::TryRecvError::Empty) => true,
+                Err(std::sync::mpsc::TryRecvError::Disconnected) => false,
+            });
+        for (fname, title, store_removed, result) in uninstall_done {
+            self.uninstalling_extensions.remove(&fname);
+            match result {
+                Ok(_) => {
+                    self.known_installed_extensions.remove(&fname);
+                    if store_removed {
+                        self.store.invalidate();
+                    }
+                    self.status = format!("Uninstalled {title}");
+                }
+                Err(e) => {
+                    self.status = format!("Could not delete {fname}: {e}");
+                }
+            }
+        }
         self.extension_processes
-            .retain_mut(|p| !matches!(p.try_wait(), Ok(Some(_))));
+            .retain_mut(|(_, p)| !matches!(p.try_wait(), Ok(Some(_))));
         let mut relay_events_drained = true;
         let mut auto_start_schedules = false;
         let mut finish_single_session_tcp = false;
@@ -9371,7 +9415,27 @@ impl eframe::App for Desktop {
                                 } else {
                                     ext_path
                                 };
-                                let _ = tx.send(host.launch(&runtime, &launch_path));
+                                let fname = launch_path
+                                    .file_name()
+                                    .and_then(|s| s.to_str())
+                                    .map(str::to_owned);
+                                if let Some(ref f) = fname {
+                                    if host
+                                        .extensions()
+                                        .iter()
+                                        .any(|e| e.info.file.as_deref() == Some(f.as_str()))
+                                    {
+                                        let _ = tx.send(Err(std::io::Error::new(
+                                            std::io::ErrorKind::AlreadyExists,
+                                            format!("{f} is already running"),
+                                        )));
+                                        return;
+                                    }
+                                }
+                                let _ = tx.send(
+                                    host.launch(&runtime, &launch_path)
+                                        .map(|child| (fname, child)),
+                                );
                             });
                         }
                     }
@@ -9484,6 +9548,7 @@ impl eframe::App for Desktop {
             || self.update_apply_task.is_some()
             || self.extension_launch_task.is_some()
             || self.extension_autostart_rx.is_some()
+            || !self.extension_uninstall_rx.is_empty()
             || self.doctor_task.is_some()
             || relaunching;
         if needs_repaint {
@@ -9692,7 +9757,17 @@ impl Desktop {
     }
     fn start_installed_extensions(&mut self) {
         let ext_dir = self.extensions_dir();
-        for file in gearth_rust::extension_host::discover_installed_files(&ext_dir) {
+        let removed_dupes = gearth_rust::extension_host::deduplicate_installed_files(&ext_dir);
+        if removed_dupes > 0 {
+            if self.extension_console.len() == 512 {
+                self.extension_console.pop_front();
+            }
+            self.extension_console.push_back(format!(
+                "#0 Cleaned up {removed_dupes} duplicate installed extension file(s)"
+            ));
+        }
+        let installed_files = gearth_rust::extension_host::discover_installed_files(&ext_dir);
+        for file in &installed_files {
             if let Some(fname) = file.file_name().and_then(|s| s.to_str()) {
                 let stem = file
                     .file_stem()
@@ -9740,8 +9815,9 @@ impl Desktop {
         let (tx, rx) = std::sync::mpsc::channel();
         self.extension_autostart_rx = Some(rx);
         std::thread::spawn(move || {
-            for file in gearth_rust::extension_host::discover_installed_files(&ext_dir) {
-                let _ = tx.send(host.launch(&runtime, &file));
+            for file in installed_files {
+                let fname = file.file_name().and_then(|s| s.to_str()).map(str::to_owned);
+                let _ = tx.send(host.launch(&runtime, &file).map(|child| (fname, child)));
             }
             if let Ok(records) = gearth_rust::extension_store::installed(&ext_dir) {
                 for record in records {
@@ -9749,43 +9825,69 @@ impl Desktop {
                         .directory
                         .file_name()
                         .and_then(|name| name.to_str())
-                        .unwrap_or("");
-                    let _ = tx.send(host.launch_command(
-                        &record.command,
-                        &record.directory.join("extension"),
-                        filename,
-                        &record.title,
-                        &runtime,
-                    ));
+                        .unwrap_or("")
+                        .to_owned();
+                    let _ = tx.send(
+                        host.launch_command(
+                            &record.command,
+                            &record.directory.join("extension"),
+                            &filename,
+                            &record.title,
+                            &runtime,
+                        )
+                        .map(|child| (Some(filename), child)),
+                    );
                 }
             }
         });
     }
     fn execute_extension_uninstall(&mut self, id: Option<u64>, fname: String, title: String) {
-        if let Some(ext_id) = id {
-            if let Some(host) = &self.extension_host {
+        self.uninstalling_extensions.insert(fname.clone());
+        if let Some(host) = &self.extension_host {
+            if let Some(ext_id) = id {
                 let _ = host.disconnect(ext_id);
             }
+            for ext in host.extensions() {
+                if ext.info.file.as_deref() == Some(fname.as_str()) {
+                    let _ = host.disconnect(ext.id);
+                }
+            }
         }
+        self.extension_processes.retain_mut(|(proc_fname, child)| {
+            if proc_fname.as_deref() == Some(fname.as_str()) {
+                gearth_rust::extension_host::kill_extension_process(child);
+                false
+            } else {
+                true
+            }
+        });
         self.known_installed_extensions.remove(&fname);
         let dir = self.extensions_dir();
         let store_removed = fname.starts_with("extension-");
         match gearth_rust::extension_host::uninstall_installed(&dir, &fname) {
-            Ok(true) => {
+            Ok(_) => {
+                self.uninstalling_extensions.remove(&fname);
                 if store_removed {
                     self.store.invalidate();
                 }
                 self.status = format!("Uninstalled {title}");
             }
-            Ok(false) => {}
             Err(_) => {
+                let (tx, rx) = std::sync::mpsc::channel();
+                self.extension_uninstall_rx.push(rx);
+                let fname_bg = fname.clone();
+                let title_bg = title.clone();
                 std::thread::spawn(move || {
-                    for _ in 0..10 {
-                        std::thread::sleep(Duration::from_millis(150));
-                        if gearth_rust::extension_host::uninstall_installed(&dir, &fname).is_ok() {
+                    let mut final_res = Ok(false);
+                    for _ in 0..30 {
+                        std::thread::sleep(Duration::from_millis(100));
+                        final_res =
+                            gearth_rust::extension_host::uninstall_installed(&dir, &fname_bg);
+                        if final_res.is_ok() {
                             break;
                         }
                     }
+                    let _ = tx.send((fname_bg, title_bg, store_removed, final_res));
                 });
                 if store_removed {
                     self.store.invalidate();
@@ -9798,6 +9900,14 @@ impl Desktop {
         let Some(host) = self.extension_host.clone() else {
             return;
         };
+        if host
+            .extensions()
+            .iter()
+            .any(|e| e.info.file.as_deref() == Some(fname))
+        {
+            self.status = format!("{fname} is already running");
+            return;
+        }
         let ext_dir = self.extensions_dir();
         let runtime = PathBuf::from(&self.extension_runtime);
         let fname_owned = fname.to_owned();
@@ -9807,7 +9917,10 @@ impl Desktop {
         std::thread::spawn(move || {
             let target = ext_dir.join(&fname_owned);
             if target.is_file() {
-                let _ = tx.send(host.launch(&runtime, &target));
+                let _ = tx.send(
+                    host.launch(&runtime, &target)
+                        .map(|child| (Some(fname_owned), child)),
+                );
             } else if fname_owned.starts_with("extension-") {
                 let result =
                     gearth_rust::extension_store::installed(&ext_dir).and_then(|records| {
@@ -9830,6 +9943,7 @@ impl Desktop {
                             &record.title,
                             &runtime,
                         )
+                        .map(|child| (Some(fname_owned), child))
                     });
                 let _ = tx.send(result);
             } else {
@@ -11196,9 +11310,8 @@ impl Drop for Desktop {
         if let Some(host) = self.extension_host.take() {
             host.stop();
         }
-        for child in &mut self.extension_processes {
-            let _ = child.kill();
-            let _ = child.wait();
+        for (_, child) in &mut self.extension_processes {
+            gearth_rust::extension_host::kill_extension_process(child);
         }
     }
 }
