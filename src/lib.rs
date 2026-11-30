@@ -4,6 +4,8 @@ pub mod admin_service;
 pub mod attachment;
 #[cfg(feature = "web")]
 pub mod classic_js;
+#[cfg(feature = "web")]
+mod classic_js_table;
 pub mod connection;
 pub mod crypto;
 pub mod encoding;

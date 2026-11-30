@@ -347,11 +347,13 @@ pub fn extract_packet_info(script: &str) -> Option<PacketInfoManager> {
     let cls_index = build_class_index(script);
     let version = extract_classic_version(script, &composers, &cls_index);
 
-    let mut entries = Vec::with_capacity(128);
+    let mut entries = Vec::with_capacity(1280);
     let mut seen_ids: HashSet<(Direction, u16)> = HashSet::new();
     let mut seen_names: HashSet<(Direction, &'static str)> = HashSet::new();
     let mut add = |direction: Direction, header: u16, name: &'static str| {
-        if seen_ids.insert((direction, header)) && seen_names.insert((direction, name)) {
+        if !seen_ids.contains(&(direction, header)) && !seen_names.contains(&(direction, name)) {
+            seen_ids.insert((direction, header));
+            seen_names.insert((direction, name));
             entries.push(PacketInfo {
                 header,
                 hash: None,
@@ -374,7 +376,7 @@ pub fn extract_packet_info(script: &str) -> Option<PacketInfoManager> {
         let pcls = extract_event_parser_cls(eb);
         let pb = pcls
             .and_then(|pc| cls_index.get(pc))
-            .map(|&p| class_body(script, p, 2400))
+            .map(|&p| class_body(script, p, 8192))
             .unwrap_or("");
         (eb, pcls, pb)
     };
@@ -382,7 +384,7 @@ pub fn extract_packet_info(script: &str) -> Option<PacketInfoManager> {
         composers
             .get(idx)
             .and_then(|(_, cls)| cls_index.get(cls))
-            .map(|&p| class_body(script, p, 900))
+            .map(|&p| class_body(script, p, 2048))
             .unwrap_or("")
     };
 
@@ -396,6 +398,73 @@ pub fn extract_packet_info(script: &str) -> Option<PacketInfoManager> {
         .enumerate()
         .map(|(i, &(id, cls))| (cls, (i, id)))
         .collect();
+
+    // ---- 0. Anchor-guided exact-delta alignment against full Sulek WIN63 reference tables ----
+    // Uses 86 unique unobfuscated event getters + 118 unique normalized composer shapes
+    // spread across the entire protocol. Only intervals with identical anchor spans
+    // `(js_b - js_a) == (ref_b - ref_a)` are filled, preventing shifted IDs on future builds.
+    {
+        let ev_parsers: Vec<&str> = (0..events.len()).map(|i| get_ev_bodies(i).2).collect();
+        let mut ev_anchors: Vec<(usize, &'static str)> = Vec::new();
+        for &(getter, sulek_name) in crate::classic_js_table::UNIQUE_EVENT_GETTERS {
+            let needle = format!("get {getter}()");
+            let mut hit: Option<usize> = None;
+            let mut ambiguous = false;
+            for (idx, pb) in ev_parsers.iter().enumerate() {
+                if pb.contains(&needle) {
+                    if hit.is_some() {
+                        ambiguous = true;
+                        break;
+                    }
+                    hit = Some(idx);
+                }
+            }
+            if !ambiguous {
+                if let Some(idx) = hit {
+                    ev_anchors.push((idx, sulek_name));
+                    add(Direction::ToClient, events[idx].0, sulek_name);
+                }
+            }
+        }
+        for (idx, name) in crate::classic_js_table::align_with_reference(
+            events.len(),
+            crate::classic_js_table::REF_EVENTS,
+            &ev_anchors,
+        ) {
+            add(Direction::ToClient, events[idx].0, name);
+        }
+
+        let norm_shapes: Vec<Option<String>> = (0..composers.len())
+            .map(|i| crate::classic_js_table::normalize_composer_shape(get_cmp_body(i)))
+            .collect();
+        let mut shape_counts: HashMap<&str, usize> = HashMap::with_capacity(composers.len());
+        for sh in norm_shapes.iter().flatten() {
+            *shape_counts.entry(sh.as_str()).or_insert(0) += 1;
+        }
+        let target_shapes: HashMap<&str, &'static str> =
+            crate::classic_js_table::UNIQUE_COMPOSER_SHAPES
+                .iter()
+                .copied()
+                .collect();
+        let mut cmp_anchors: Vec<(usize, &'static str)> = Vec::new();
+        for (idx, opt_sh) in norm_shapes.iter().enumerate() {
+            if let Some(sh) = opt_sh {
+                if shape_counts.get(sh.as_str()) == Some(&1) {
+                    if let Some(&sulek_name) = target_shapes.get(sh.as_str()) {
+                        cmp_anchors.push((idx, sulek_name));
+                        add(Direction::ToServer, composers[idx].0, sulek_name);
+                    }
+                }
+            }
+        }
+        for (idx, name) in crate::classic_js_table::align_with_reference(
+            composers.len(),
+            crate::classic_js_table::REF_COMPOSERS,
+            &cmp_anchors,
+        ) {
+            add(Direction::ToServer, composers[idx].0, name);
+        }
+    }
 
     // ---- 1. Standalone incoming events by unmistakable parser/event getters ----
     let mut user_object_idx = None;
@@ -2742,7 +2811,25 @@ class HabboMessages{constructor(){
                 real_info
                     .by_name(Direction::ToServer, "SetCustomStackingHeight")
                     .map(|p| p.header),
+                Some(1413)
+            );
+            assert_eq!(
+                real_info
+                    .by_name(Direction::ToServer, "SetAdjacentCustomStackingHeight")
+                    .map(|p| p.header),
                 Some(3675)
+            );
+            assert_eq!(
+                real_info
+                    .by_name(Direction::ToServer, "UseFurniture")
+                    .map(|p| p.header),
+                Some(751)
+            );
+            assert_eq!(
+                real_info
+                    .by_name(Direction::ToServer, "SetRandomState")
+                    .map(|p| p.header),
+                Some(1036)
             );
             assert_eq!(
                 real_info
@@ -2796,11 +2883,23 @@ class HabboMessages{constructor(){
                 real_info
                     .by_name(Direction::ToServer, "ThrowDice")
                     .map(|p| p.header),
-                Some(445)
+                Some(1046)
             );
             assert_eq!(
                 real_info
                     .by_name(Direction::ToServer, "DiceOff")
+                    .map(|p| p.header),
+                Some(2996)
+            );
+            assert_eq!(
+                real_info
+                    .by_name(Direction::ToServer, "CreditFurniRedeem")
+                    .map(|p| p.header),
+                Some(445)
+            );
+            assert_eq!(
+                real_info
+                    .by_name(Direction::ToServer, "PresentOpen")
                     .map(|p| p.header),
                 Some(3599)
             );
@@ -2862,6 +2961,12 @@ class HabboMessages{constructor(){
                 real_info
                     .by_name(Direction::ToServer, "KickUser")
                     .map(|p| p.header),
+                Some(768)
+            );
+            assert_eq!(
+                real_info
+                    .by_name(Direction::ToServer, "AmbassadorAlert")
+                    .map(|p| p.header),
                 Some(122)
             );
             assert_eq!(
@@ -2916,7 +3021,7 @@ class HabboMessages{constructor(){
                 real_info
                     .by_name(Direction::ToClient, "OpenConnection")
                     .map(|p| p.header),
-                Some(3584)
+                Some(3829)
             );
             assert_eq!(
                 real_info
@@ -2957,6 +3062,12 @@ class HabboMessages{constructor(){
             assert_eq!(
                 real_info
                     .by_name(Direction::ToClient, "ExtendedProfile")
+                    .map(|p| p.header),
+                Some(3230)
+            );
+            assert_eq!(
+                real_info
+                    .by_name(Direction::ToClient, "HabboGroupBadges")
                     .map(|p| p.header),
                 Some(1905)
             );
@@ -3030,19 +3141,31 @@ class HabboMessages{constructor(){
                 real_info
                     .by_name(Direction::ToClient, "WiredContractContents")
                     .map(|p| p.header),
+                Some(1714)
+            );
+            assert_eq!(
+                real_info
+                    .by_name(Direction::ToClient, "WiredContractUpdateResult")
+                    .map(|p| p.header),
                 Some(1681)
             );
             assert_eq!(
                 real_info
                     .by_name(Direction::ToClient, "FurnitureLabelsAndRegions")
                     .map(|p| p.header),
-                Some(396)
+                Some(3015)
             );
             assert_eq!(
                 real_info
                     .by_name(Direction::ToClient, "FurnitureLabelsAndRegionsUpdate")
                     .map(|p| p.header),
-                Some(51)
+                Some(435)
+            );
+            assert_eq!(
+                real_info
+                    .by_name(Direction::ToClient, "VariableFxStatus")
+                    .map(|p| p.header),
+                Some(396)
             );
             assert_eq!(
                 real_info
@@ -3104,8 +3227,117 @@ class HabboMessages{constructor(){
                     .map(|p| p.header),
                 Some(2653)
             );
-            assert!(named_count >= 340);
-            assert!(real_info.entries().len() >= 1200);
+            // Cross-category coverage checks (Marketplace, Camera, Forums, Quests, Games, Collectibles, Pets, Bots, Moderation)
+            for name in [
+                "MarketplaceConfiguration",
+                "MarketPlaceOffers",
+                "CameraPurchaseOK",
+                "ForumsList",
+                "Quests",
+                "Game2InArenaQueue",
+                "CollectibleMintingEnabled",
+                "PetInventory",
+                "BotInventory",
+                "AccountPreferences",
+                "JukeboxSongDisks",
+                "SlideObjectBundle",
+                "Doorbell",
+                "FlatAccessDenied",
+                "FlatAccessible",
+                "ProductOffer",
+            ] {
+                assert!(
+                    real_info.by_name(Direction::ToClient, name).is_some(),
+                    "missing incoming packet {name}"
+                );
+            }
+            for name in [
+                "GetMarketplaceOffers",
+                "RequestCameraConfiguration",
+                "GetForumStats",
+                "GetQuests",
+                "Game2GameChat",
+                "RemoveNftFromTrade",
+                "GetPetCommands",
+                "PlaceBot",
+                "ModMute",
+                "SaveWardrobeOutfit",
+                "GetCreditsInfo",
+                "FollowFriend",
+                "RequestFriend",
+                "VisitUser",
+                "GetItemData",
+                "SpinWheelOfFortune",
+                "EnterOneWayDoor",
+            ] {
+                assert!(
+                    real_info.by_name(Direction::ToServer, name).is_some(),
+                    "missing outgoing packet {name}"
+                );
+            }
+            assert!(named_count >= 1050);
+            assert!(real_info.entries().len() >= 1225);
         }
+    }
+
+    #[test]
+    fn align_with_reference_handles_exact_and_inserted_packets() {
+        let ref_table: &[Option<&str>] = &[
+            Some("P0"),
+            Some("P1"),
+            Some("P2"),
+            Some("P3"),
+            Some("P4"),
+            Some("P5"),
+            Some("P6"),
+            Some("P7"),
+        ];
+
+        // Exact match with anchors at (1, "P1") and (5, "P5") aligns prefix, interior, and suffix.
+        let exact =
+            crate::classic_js_table::align_with_reference(8, ref_table, &[(1, "P1"), (5, "P5")]);
+        assert_eq!(
+            exact,
+            vec![
+                (0, "P0"),
+                (2, "P2"),
+                (3, "P3"),
+                (4, "P4"),
+                (6, "P6"),
+                (7, "P7"),
+            ]
+        );
+
+        // Simulate a future classic-js build that inserted 2 new packets between P3 and P5
+        // (so total length = 10, P0..P3 sit at 0..3, new packets at 4..5, P4..P7 sit at 6..9).
+        // Anchors at (1, "P1"), (3, "P3"), (7, "P5"), (9, "P7"):
+        // - prefix 0..1 aligns P0
+        // - interval (1..3) aligns P2
+        // - interval (3..7) has delta 4 != ref delta 2 -> safely skipped (no shifted names!)
+        // - interval (7..9) has delta 2 == ref delta 2 -> aligns P6 at index 8!
+        let inserted = crate::classic_js_table::align_with_reference(
+            10,
+            ref_table,
+            &[(1, "P1"), (3, "P3"), (7, "P5"), (9, "P7")],
+        );
+        assert_eq!(inserted, vec![(0, "P0"), (2, "P2"), (8, "P6")]);
+
+        // An out-of-order outlier anchor is discarded by LIS without corrupting neighbors.
+        let with_outlier = crate::classic_js_table::align_with_reference(
+            8,
+            ref_table,
+            &[(1, "P1"), (2, "P7"), (5, "P5")],
+        );
+        assert_eq!(
+            with_outlier,
+            vec![
+                (0, "P0"),
+                (2, "P2"),
+                (3, "P3"),
+                (4, "P4"),
+                (6, "P6"),
+                (7, "P7"),
+            ]
+        );
     }
 }
