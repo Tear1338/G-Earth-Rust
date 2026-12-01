@@ -697,8 +697,59 @@ mod tests {
             info.version,
             info.entries().len()
         );
-        assert!(named >= 990);
-        assert!(info.entries().len() >= 1220);
+        assert!(named >= 1177);
+        assert!(info.entries().len() >= 1258);
+        for name in [
+            "WiredFurniTrigger",
+            "WiredFurniSelector",
+            "WiredFurniTransparency",
+            "WiredUserVisualizationState",
+            "Game2GameDirectoryStatus",
+            "Game2WeeklyFriendsLeaderboard",
+            "FriendFurniStartConfirmation",
+            "SilverBalance",
+            "EmeraldBalance",
+            "UpdateThread",
+            "PostMessage",
+            "TradeOpenFailed",
+            "NftMarketplaceMakeOfferResult",
+            "ShowEnforceRoomCategoryDialog",
+            "NoOwnedRoomsAlert",
+            "RoomEventCancel",
+            "GiftReceiverNotFound",
+            "LimitedEditionSoldOut",
+        ] {
+            assert!(
+                info.by_name(crate::packet::Direction::ToClient, name)
+                    .is_some(),
+                "missing 121 incoming packet {name}"
+            );
+        }
+        for name in [
+            "GetYoutubeDisplayStatus",
+            "SetYoutubeDisplayPlaylist",
+            "ControlYoutubeDisplayPlayback",
+            "BuildersClubQueryFurniCount",
+            "GetDiscordPreferences",
+            "RecycleItems",
+            "RenderRoom",
+            "RenderRoomThumbnail",
+            "FriendFurniConfirmLock",
+            "CancelAllMarketplaceOffers",
+            "GetIsBadgeRequestFulfilled",
+            "ForwardToRandomCompetitionRoom",
+            "Game2PlayAgain",
+            "Game2ThrowSnowballAtHuman",
+            "PurchaseMintToken",
+            "NftStorePurchase",
+            "RedeemNftLootBox",
+        ] {
+            assert!(
+                info.by_name(crate::packet::Direction::ToServer, name)
+                    .is_some(),
+                "missing 121 outgoing packet {name}"
+            );
+        }
 
         let token = crate::classic_js::token_to_hex(&[0x33; 32]);
         let patched = crate::classic_js::patch_launcher_js(js_str, &token).expect("patch app.js");

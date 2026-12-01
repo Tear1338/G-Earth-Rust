@@ -400,9 +400,11 @@ pub fn extract_packet_info(script: &str) -> Option<PacketInfoManager> {
         .collect();
 
     // ---- 0. Anchor-guided exact-delta alignment against full Sulek WIN63 reference tables ----
-    // Uses 86 unique unobfuscated event getters + 118 unique normalized composer shapes
-    // spread across the entire protocol. Only intervals with identical anchor spans
-    // `(js_b - js_a) == (ref_b - ref_a)` are filled, preventing shifted IDs on future builds.
+    // Uses 88 unique unobfuscated event getters + 116 unique normalized composer shapes
+    // cross-verified across both `121_classic-js` and `114_classic-js`. Only intervals with
+    // identical anchor spans `(js_b - js_a) == (ref_b - ref_a)` are filled, preventing shifted
+    // IDs on future builds. Both `121` (current production) and `114` tables are evaluated,
+    // applying the higher-coverage table first and using the other for any remaining spans.
     {
         let ev_parsers: Vec<&str> = (0..events.len()).map(|i| get_ev_bodies(i).2).collect();
         let mut ev_anchors: Vec<(usize, &'static str)> = Vec::new();
@@ -426,11 +428,22 @@ pub fn extract_packet_info(script: &str) -> Option<PacketInfoManager> {
                 }
             }
         }
-        for (idx, name) in crate::classic_js_table::align_with_reference(
+        let ev_aligned_121 = crate::classic_js_table::align_with_reference(
             events.len(),
-            crate::classic_js_table::REF_EVENTS,
+            crate::classic_js_table::REF_EVENTS_121,
             &ev_anchors,
-        ) {
+        );
+        let ev_aligned_114 = crate::classic_js_table::align_with_reference(
+            events.len(),
+            crate::classic_js_table::REF_EVENTS_114,
+            &ev_anchors,
+        );
+        let (ev_primary, ev_secondary) = if ev_aligned_121.len() >= ev_aligned_114.len() {
+            (ev_aligned_121, ev_aligned_114)
+        } else {
+            (ev_aligned_114, ev_aligned_121)
+        };
+        for (idx, name) in ev_primary.into_iter().chain(ev_secondary) {
             add(Direction::ToClient, events[idx].0, name);
         }
 
@@ -457,11 +470,22 @@ pub fn extract_packet_info(script: &str) -> Option<PacketInfoManager> {
                 }
             }
         }
-        for (idx, name) in crate::classic_js_table::align_with_reference(
+        let cmp_aligned_121 = crate::classic_js_table::align_with_reference(
             composers.len(),
-            crate::classic_js_table::REF_COMPOSERS,
+            crate::classic_js_table::REF_COMPOSERS_121,
             &cmp_anchors,
-        ) {
+        );
+        let cmp_aligned_114 = crate::classic_js_table::align_with_reference(
+            composers.len(),
+            crate::classic_js_table::REF_COMPOSERS_114,
+            &cmp_anchors,
+        );
+        let (cmp_primary, cmp_secondary) = if cmp_aligned_121.len() >= cmp_aligned_114.len() {
+            (cmp_aligned_121, cmp_aligned_114)
+        } else {
+            (cmp_aligned_114, cmp_aligned_121)
+        };
+        for (idx, name) in cmp_primary.into_iter().chain(cmp_secondary) {
             add(Direction::ToServer, composers[idx].0, name);
         }
     }
@@ -3338,6 +3362,24 @@ class HabboMessages{constructor(){
                 "FlatAccessDenied",
                 "FlatAccessible",
                 "ProductOffer",
+                "GiftReceiverNotFound",
+                "LimitedEditionSoldOut",
+                "WiredFurniTransparency",
+                "WiredUserVisualizationState",
+                "Game2GameDirectoryStatus",
+                "Game2WeeklyFriendsLeaderboard",
+                "FriendFurniStartConfirmation",
+                "SilverBalance",
+                "EmeraldBalance",
+                "UpdateThread",
+                "PostMessage",
+                "TradeOpenFailed",
+                "NftMarketplaceMakeOfferResult",
+                "ShowEnforceRoomCategoryDialog",
+                "NoOwnedRoomsAlert",
+                "RoomEventCancel",
+                "ModeratorCaution",
+                "UserNftChatStyles",
             ] {
                 assert!(
                     real_info.by_name(Direction::ToClient, name).is_some(),
@@ -3362,13 +3404,29 @@ class HabboMessages{constructor(){
                 "GetItemData",
                 "SpinWheelOfFortune",
                 "EnterOneWayDoor",
+                "GetYoutubeDisplayStatus",
+                "SetYoutubeDisplayPlaylist",
+                "ControlYoutubeDisplayPlayback",
+                "BuildersClubQueryFurniCount",
+                "GetDiscordPreferences",
+                "SetDiscordPreferences",
+                "RecycleItems",
+                "RenderRoom",
+                "RenderRoomThumbnail",
+                "FriendFurniConfirmLock",
+                "CancelAllMarketplaceOffers",
+                "GetIsBadgeRequestFulfilled",
+                "ForwardToRandomCompetitionRoom",
+                "PurchaseMintToken",
+                "NftStorePurchase",
+                "RedeemNftLootBox",
             ] {
                 assert!(
                     real_info.by_name(Direction::ToServer, name).is_some(),
                     "missing outgoing packet {name}"
                 );
             }
-            assert!(named_count >= 1050);
+            assert!(named_count >= 1177);
             assert!(real_info.entries().len() >= 1225);
         }
     }
