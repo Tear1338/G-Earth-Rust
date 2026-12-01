@@ -7,6 +7,8 @@ pub mod classic_js;
 #[cfg(feature = "web")]
 pub mod classic_js_asar;
 #[cfg(feature = "web")]
+mod classic_js_room;
+#[cfg(feature = "web")]
 mod classic_js_table;
 pub mod connection;
 pub mod crypto;

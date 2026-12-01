@@ -289,6 +289,28 @@ impl HEntity {
         Ok(())
     }
     pub fn parse(packet: &mut Packet) -> Result<Vec<Self>> {
+        #[cfg(feature = "web")]
+        let start = packet.cursor();
+        let result = Self::parse_legacy(packet);
+        #[cfg(feature = "web")]
+        if start == 6
+            && packet.format() == crate::packet::PacketFormat::EvaWire
+            && (result.is_err() || packet.remaining() != 0)
+        {
+            // Modern Classic Users adds collectible fields to each Habbo.
+            // Only fall back when the complete extended packet is recognized;
+            // preserve legacy cursor/error behavior for all other inputs.
+            if let Some((mut legacy, _)) =
+                crate::classic_js_room::UsersCompatibility::decode(packet)
+            {
+                let entities = Self::parse_legacy(&mut legacy)?;
+                packet.set_cursor(packet.bytes().len())?;
+                return Ok(entities);
+            }
+        }
+        result
+    }
+    fn parse_legacy(packet: &mut Packet) -> Result<Vec<Self>> {
         let n = usize::try_from(packet.read_i32()?).map_err(|_| error("negative entity count"))?;
         if n > 65_536 {
             return Err(error("too many room entities"));

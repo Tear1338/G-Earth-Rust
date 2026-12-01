@@ -758,7 +758,35 @@ impl Shared {
         packet: Packet,
         injected: bool,
     ) -> io::Result<Option<Packet>> {
-        self.packet_for_revision(direction, packet, injected, NITRO_REVISION.to_owned())
+        self.packet_for_revision(direction, packet, injected, NITRO_REVISION.to_owned(), None)
+            .await
+    }
+    async fn received_packet(
+        self: &Arc<Self>,
+        peer: &Peer,
+        direction: Direction,
+        packet: Packet,
+    ) -> io::Result<Option<Packet>> {
+        let revision = peer.revision();
+        let is_classic_users = self.options.classic_js_mode
+            && direction == Direction::ToClient
+            && peer.schedule_metadata.lock().ok().is_some_and(|metadata| {
+                metadata.as_ref().is_some_and(|info| {
+                    info.version == revision
+                        && info
+                            .by_name(direction, "Users")
+                            .is_some_and(|entry| entry.header == packet.header())
+                })
+            });
+        let (packet, compatibility) = if is_classic_users {
+            match crate::classic_js_room::UsersCompatibility::decode(&packet) {
+                Some((legacy, saved)) => (legacy, Some(saved)),
+                None => (packet, None),
+            }
+        } else {
+            (packet, None)
+        };
+        self.packet_for_revision(direction, packet, false, revision, compatibility)
             .await
     }
     async fn packet_for_revision(
@@ -767,6 +795,7 @@ impl Shared {
         packet: Packet,
         injected: bool,
         revision: String,
+        compatibility: Option<crate::classic_js_room::UsersCompatibility>,
     ) -> io::Result<Option<Packet>> {
         let state = self.clone();
         tokio::task::spawn_blocking(move || {
@@ -798,6 +827,13 @@ impl Shared {
                     .apply(&mut message);
                 if let Some(host) = &state.options.extensions {
                     host.intercept(&mut message)?;
+                }
+            }
+            if let Some(saved) = compatibility {
+                // Keep the logger/replay view in the real client wire format.
+                // A blocked packet is never sent, even if an extension truncated it.
+                if !message.blocked {
+                    message.packet = saved.restore(message.packet).map_err(io::Error::other)?;
                 }
             }
             let output = if message.blocked {
@@ -1244,7 +1280,7 @@ impl WebSocketHandler for Handler {
                     packet=injections.recv()=>{
                         let Some(packet)=packet else{break;};
                         peer.queued.fetch_sub(packet.bytes().len(),Ordering::AcqRel);
-                        if let Some(packet)=self.0.packet_for_revision(direction,packet,true,peer.revision()).await?{
+                        if let Some(packet)=self.0.packet_for_revision(direction,packet,true,peer.revision(),None).await?{
                             let mut modifier=peer.modifier.lock().await;
                             let bytes=modifier.encode(direction,packet.bytes().to_vec())?;
                             sink.send(WsMessage::Binary(bytes.into())).await.map_err(io::Error::other)?;
@@ -1331,11 +1367,10 @@ impl WebSocketHandler for Handler {
                                                     Some(packet)
                                                 } else {
                                                     self.0
-                                                        .packet_for_revision(
+                                                        .received_packet(
+                                                            &peer,
                                                             direction,
                                                             packet,
-                                                            false,
-                                                            peer.revision(),
                                                         )
                                                         .await?
                                                 };
@@ -1614,6 +1649,109 @@ impl Drop for WebProxy {
         self.stop();
     }
 }
+#[cfg(test)]
+mod classic_room_tests {
+    use super::*;
+    use crate::rules::{Action, Rule};
+
+    #[test]
+    fn classic_users_pipeline_preserves_wire_logs_and_extension_edits() {
+        let runtime = tokio::runtime::Runtime::new().unwrap();
+        let revision = "121_classic-js-0e1b55ee3578";
+        let (legacy, modern) = crate::classic_js_room::tests::fixture();
+        for (classic, name, metadata_revision, direction) in [
+            (true, "Users", revision, Direction::ToClient),
+            (false, "Users", revision, Direction::ToClient),
+            (true, "OtherPacket", revision, Direction::ToClient),
+            (true, "Users", "older-build", Direction::ToClient),
+            (true, "Users", revision, Direction::ToServer),
+        ] {
+            let mut options = WebOptions::new("127.0.0.1:0".parse().unwrap(), PathBuf::new());
+            options.classic_js_mode = classic;
+            let (sender, receiver) = mpsc::sync_channel(16);
+            let state = Arc::new(Shared {
+                options,
+                hartico_key: Mutex::new(None),
+                city_keys: Mutex::new(None),
+                classic_js_packet_info: Mutex::new(None),
+                peers: Mutex::new(HashMap::new()),
+                active: Mutex::new(None),
+                rules: Mutex::new(Rules::default()),
+                pipeline: Mutex::new(()),
+                events: RelayEventSink::new(sender),
+                index: AtomicI32::new(0),
+                stop: AtomicBool::new(false),
+            });
+            let peer = Peer::new(
+                PeerKey {
+                    client: "127.0.0.1:1234".parse().unwrap(),
+                    uri: "ws://fixture".into(),
+                },
+                Modifier::Plain,
+            );
+            *peer.revision.lock().unwrap() = revision.into();
+            *peer.schedule_metadata.lock().unwrap() = Some(Arc::new(PacketInfoManager::new(
+                metadata_revision,
+                vec![crate::packet_info::PacketInfo {
+                    header: 2659,
+                    direction: Direction::ToClient,
+                    name: Some(name.into()),
+                    hash: None,
+                    structure: None,
+                    source: "fixture".into(),
+                }],
+            )));
+            let output = runtime
+                .block_on(state.received_packet(&peer, direction, modern.clone()))
+                .unwrap()
+                .unwrap();
+            assert_eq!(output.bytes(), modern.bytes());
+            let Event::Packet(logged) = receiver.try_recv().unwrap() else {
+                panic!("expected logged packet")
+            };
+            let adapted = classic
+                && name == "Users"
+                && metadata_revision == revision
+                && direction == Direction::ToClient;
+            assert_eq!(logged.packet.bytes(), modern.bytes());
+            if !adapted {
+                continue;
+            }
+
+            let mut edited = crate::parsers::entity::HEntity::parse(&mut legacy.clone()).unwrap();
+            edited[1].name = "renamed".into();
+            let replacement = crate::parsers::entity::HEntity::construct(&edited, 2659).unwrap();
+            state.rules.lock().unwrap().entries.push(Rule {
+                enabled: true,
+                direction,
+                header: 2659,
+                action: Action::Replace(replacement.clone()),
+            });
+            let output = runtime
+                .block_on(state.received_packet(&peer, direction, modern.clone()))
+                .unwrap()
+                .unwrap();
+            let (normalized, _) =
+                crate::classic_js_room::UsersCompatibility::decode(&output).unwrap();
+            assert_eq!(normalized.bytes(), replacement.bytes());
+            let Event::Packet(logged) = receiver.try_recv().unwrap() else {
+                panic!("expected edited log")
+            };
+            assert_eq!(logged.packet.bytes(), output.bytes());
+
+            state.rules.lock().unwrap().entries[0].action = Action::Block;
+            assert!(runtime
+                .block_on(state.received_packet(&peer, direction, modern.clone()))
+                .unwrap()
+                .is_none());
+            let Event::Packet(logged) = receiver.try_recv().unwrap() else {
+                panic!("expected blocked log")
+            };
+            assert!(logged.blocked);
+        }
+    }
+}
+
 #[cfg(test)]
 mod unity_http_tests {
     use super::*;

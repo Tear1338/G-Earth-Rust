@@ -2595,6 +2595,22 @@ mod tests {
 
     #[test]
     fn extracts_packet_info_from_synthetic_classic_js_bundle() {
+        if let Ok(path) = std::env::var("GEARTH_TEST_CLASSIC_JS_121") {
+            let script = std::fs::read_to_string(path).unwrap();
+            let info = extract_packet_info(&script).unwrap();
+            for (name, header) in [
+                ("RoomReady", 1402),
+                ("Users", 2659),
+                ("UserRemove", 1415),
+                ("UserUpdate", 3894),
+            ] {
+                assert_eq!(
+                    info.by_name(Direction::ToClient, name).map(|p| p.header),
+                    Some(header),
+                    "{name}"
+                );
+            }
+        }
         let mut script = String::new();
         // Minimal class definitions matching real HabboAirLauncher.browser.js patterns
         script.push_str(
@@ -2740,6 +2756,18 @@ class HabboMessages{constructor(){
                 elapsed
             );
             assert_eq!(real_info.version, "114_classic-js-a1a5852f502f");
+            assert_eq!(
+                real_info
+                    .by_name(Direction::ToClient, "Users")
+                    .map(|p| p.header),
+                Some(3091)
+            );
+            assert_eq!(
+                real_info
+                    .by_name(Direction::ToClient, "UserRemove")
+                    .map(|p| p.header),
+                Some(1100)
+            );
             assert_eq!(
                 real_info
                     .by_name(Direction::ToClient, "RoomReady")
