@@ -357,7 +357,7 @@ fn main() -> eframe::Result<()> {
     #[cfg(feature = "web")]
     let _ = gearth_rust::classic_js_asar::restore_stale_electron_backups();
     let initial_title = format!(
-        "G-Earth 1.5.4-beta-29 (G-Earth-Rust {})",
+        "G-Earth-Rust {}",
         gearth_rust::update_checker::current_build_tag()
     );
     eframe::run_native(
@@ -586,7 +586,6 @@ struct Desktop {
     ext_store_open: bool,
     ext_install_open: bool,
     ext_gpython_open: bool,
-    donate_dialog_open: bool,
     last_window_title: String,
     logos: Option<ThemeLogos>,
 }
@@ -1364,7 +1363,6 @@ impl Default for Desktop {
             ext_store_open: false,
             ext_install_open: false,
             ext_gpython_open: false,
-            donate_dialog_open: false,
             last_window_title: String::new(),
             logos: None,
         };
@@ -8138,7 +8136,7 @@ impl Desktop {
                         ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
                             ui.hyperlink_to(
                                 self.i18n.text("tab.extra.troubleshooting"),
-                                "https://github.com/sirjonasxx/G-Earth/wiki/Troubleshooting",
+                                "https://github.com/Tear1338/G-Earth-Rust#download--quick-start",
                             );
                         });
                     });
@@ -8624,9 +8622,9 @@ impl eframe::App for Desktop {
             return;
         }
         let palette = self.theme.palette_with_accent(self.custom_accent);
+        let app_brand = self.theme.title();
         let desired_title = format!(
-            "{} 1.5.4-beta-29 (G-Earth-Rust {})",
-            self.theme.title(),
+            "{app_brand} {}",
             gearth_rust::update_checker::current_build_tag()
         );
         if self.last_window_title != desired_title {
@@ -9119,8 +9117,8 @@ impl eframe::App for Desktop {
                                                 ui.horizontal(|ui| {
                                                     ui.label(
                                                         egui::RichText::new(format!(
-                                                            "{} 1.5.4-beta-29",
-                                                            self.theme.title()
+                                                            "{app_brand} {}",
+                                                            gearth_rust::update_checker::current_build_tag()
                                                         ))
                                                         .size(18.0)
                                                         .strong(),
@@ -9130,15 +9128,6 @@ impl eframe::App for Desktop {
                                                             egui::Align::Center,
                                                         ),
                                                         |ui| {
-                                                            if ui
-                                                                .button(
-                                                                    self.i18n
-                                                                        .text("tab.info.donate"),
-                                                                )
-                                                                .clicked()
-                                                            {
-                                                                self.donate_dialog_open = true;
-                                                            }
                                                             let checking =
                                                                 self.update_task.is_some()
                                                                     || self
@@ -9283,9 +9272,7 @@ impl eframe::App for Desktop {
                                                         ),
                                                         palette,
                                                     );
-                                                    ui.label(
-                                                        "sirjonasxx / Rust port by 1desirable1337 and Tear1338",
-                                                    );
+                                                    ui.label("1desirable1337 / Tear1338");
                                                 });
                                                 ui.add_space(8.0);
                                                 section_heading(
@@ -9300,10 +9287,6 @@ impl eframe::App for Desktop {
                                                 ui.horizontal_wrapped(|ui| {
                                                     ui.spacing_mut().item_spacing =
                                                         egui::vec2(14.0, 6.0);
-                                                    ui.hyperlink_to(
-                                                        "GitHub: G-Earth",
-                                                        "https://github.com/G-Realm/G-Earth",
-                                                    );
                                                     ui.hyperlink_to(
                                                         "GitHub: G-Earth-Rust",
                                                         "https://github.com/Tear1338/G-Earth-Rust",
@@ -9640,25 +9623,6 @@ impl eframe::App for Desktop {
                     }
                 });
             self.ext_install_open = open;
-        }
-        if self.donate_dialog_open {
-            let mut open = self.donate_dialog_open;
-            egui::Window::new(self.i18n.text("tab.info.donate.alert.title"))
-                .anchor(egui::Align2::CENTER_CENTER, egui::Vec2::ZERO)
-                .open(&mut open)
-                .collapsible(false)
-                .resizable(false)
-                .show(ctx, |ui| {
-                    ui.label(self.i18n.text("tab.info.donate.alert.content"));
-                    let mut btc = "bc1q9cpejyx57tzlzzmtqu0tsjjw8pdg0rsx67crh4".to_owned();
-                    ui.horizontal(|ui| {
-                        ui.add(egui::TextEdit::singleline(&mut btc).desired_width(340.0));
-                        if ui.button("Copy").clicked() {
-                            ui.ctx().copy_text(btc);
-                        }
-                    });
-                });
-            self.donate_dialog_open = open;
         }
         if self.logger_window.open {
             let mut open = true;

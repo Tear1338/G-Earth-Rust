@@ -100,7 +100,7 @@ impl AppTheme {
     pub fn title(self) -> &'static str {
         match self {
             Self::Tanji => "Tanji",
-            Self::GEarth | Self::GEarthDark | Self::Fluxer => "G-Earth",
+            Self::GEarth | Self::GEarthDark | Self::Fluxer => "G-Earth-Rust",
         }
     }
 
