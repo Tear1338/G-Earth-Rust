@@ -37,9 +37,10 @@ use std::{
     time::{Duration, Instant, SystemTime},
 };
 use theme_ui::{
-    dark_mode_pill_switch, format_hex_color, group_box, icon_action, parse_hex_color,
-    parse_interval_spec, tab_button, vector_icon_button, vector_text_button, AppTheme, ThemeLogos,
-    VectorIcon, ACCENT_PRESETS,
+    apply_app_style, danger_button, dark_mode_pill_switch, format_hex_color, group_box,
+    icon_action, mode_chip, parse_hex_color, parse_interval_spec, primary_button, section_heading,
+    tab_button, vector_icon_button, vector_text_button, AppTheme, ThemeLogos, VectorIcon,
+    ACCENT_PRESETS,
 };
 
 // Both lazy prediction caches count against the capture byte budget.
@@ -356,7 +357,7 @@ fn main() -> eframe::Result<()> {
     #[cfg(feature = "web")]
     let _ = gearth_rust::classic_js_asar::restore_stale_electron_backups();
     let initial_title = format!(
-        "G-Earth 1.5.4-beta-29 (G-Earth-Rust · {})",
+        "G-Earth 1.5.4-beta-29 (G-Earth-Rust {})",
         gearth_rust::update_checker::current_build_tag()
     );
     eframe::run_native(
@@ -364,8 +365,8 @@ fn main() -> eframe::Result<()> {
         eframe::NativeOptions {
             viewport: with_gearth_icon(
                 egui::ViewportBuilder::default()
-                    .with_inner_size([740.0, 470.0])
-                    .with_min_inner_size([700.0, 380.0]),
+                    .with_inner_size([880.0, 580.0])
+                    .with_min_inner_size([780.0, 460.0]),
             ),
             ..Default::default()
         },
@@ -2256,175 +2257,182 @@ impl Desktop {
     fn connection(&mut self, ui: &mut egui::Ui) {
         let idle = self.relay.is_none() && self.attachment_pending.is_none();
         let palette = self.theme.palette_with_accent(self.custom_accent);
-        let avail_w = ui.available_width().max(600.0);
-        let top_left_w = (avail_w * 0.58).floor();
-        let top_right_w = (avail_w - top_left_w - 14.0).max(210.0);
+        let avail_w = ui.available_width().max(640.0);
+        let gap = 12.0;
+        let top_left_w = (avail_w * 0.57).floor();
+        let top_right_w = (avail_w - top_left_w - gap).max(240.0);
 
-        // Row 1 (exact Connection.fxml top grid):
-        // Left: bordered card with Client type radios (Flash/Origins/Unity/Nitro) + Hotel version
-        // Right: Port, Host, Connect/Abort + Auto-detect
+        // Row 1: Client mode & hotel version (left) + Endpoint & Connect/Abort CTA (right).
+        // Natural height (never hardcoded to 114px) prevents clipping when chips wrap.
         ui.horizontal_top(|ui| {
-            ui.allocate_ui_with_layout(
-                egui::vec2(top_left_w, 114.0),
-                egui::Layout::top_down(egui::Align::Min),
-                |ui| {
-                    group_box(ui, self.theme, egui::Margin::same(0.0), |ui| {
-                        ui.set_width(top_left_w - 2.0);
-                        ui.add_space(6.0);
-                        ui.horizontal_wrapped(|ui| {
-                            ui.add_space(8.0);
-                            ui.label(self.i18n.text("tab.connection.client"));
-                            ui.add_enabled_ui(idle, |ui| {
-                                let is_flash = !self.origins && !self.nitro;
-                                let is_origins = self.origins && !self.nitro;
-                                let is_unity = self.nitro && self.unity;
-                                let is_nitro =
-                                    self.nitro && !self.unity && !self.city && !self.classic_js;
-                                let is_city = self.nitro && !self.unity && self.city;
-                                let is_classic_js = self.nitro && !self.unity && self.classic_js;
-                                let mut switched = false;
-                                if ui
-                                    .radio(is_flash, self.i18n.text("tab.connection.client.flash"))
-                                    .clicked()
-                                {
-                                    self.origins = false;
-                                    self.nitro = false;
-                                    self.unity = false;
-                                    self.city = false;
-                                    self.classic_js = false;
-                                    self.connection_port = "30000".into();
-                                    if gearth_rust::attachment::ORIGINS_HOTELS
-                                        .contains(&self.attachment_host.as_str())
-                                        || self.attachment_host == "habbocity.fr"
-                                        || self.attachment_host == "habbo.fi"
-                                    {
-                                        self.attachment_host = "game-fr.habbo.com".into();
-                                    }
-                                    switched = true;
-                                }
-                                if ui
-                                    .radio(
-                                        is_classic_js,
-                                        self.i18n.text("rust.connection.client.classic_js"),
-                                    )
-                                    .on_hover_text(
-                                        "Habbo Classic HTML5 (https://www.habbo.fi/hotel)",
-                                    )
-                                    .clicked()
-                                {
-                                    self.origins = false;
-                                    self.nitro = true;
-                                    self.unity = false;
-                                    self.city = false;
-                                    self.classic_js = true;
-                                    self.attachment_host = "habbo.fi".into();
-                                    let _ = self.prepare_certificate();
-                                    switched = true;
-                                }
-                                if ui
-                                    .radio(
-                                        is_origins,
-                                        self.i18n.text("tab.connection.client.origins"),
-                                    )
-                                    .clicked()
-                                {
-                                    self.origins = true;
-                                    self.nitro = false;
-                                    self.unity = false;
-                                    self.city = false;
-                                    self.classic_js = false;
-                                    self.connection_port = "40001".into();
-                                    if gearth_rust::attachment::FLASH_HOTELS
-                                        .contains(&self.attachment_host.as_str())
-                                        || self.attachment_host == "habbocity.fr"
-                                        || self.attachment_host == "habbo.fi"
-                                    {
-                                        self.attachment_host = "game-od.habbo.com".into();
-                                    }
-                                    switched = true;
-                                }
-                                if ui
-                                    .radio(is_unity, self.i18n.text("tab.connection.client.unity"))
-                                    .clicked()
-                                {
-                                    self.origins = false;
-                                    self.nitro = true;
-                                    self.unity = true;
-                                    self.city = false;
-                                    self.classic_js = false;
-                                    switched = true;
-                                }
-                                if ui
-                                    .radio(is_nitro, self.i18n.text("tab.connection.client.nitro"))
-                                    .clicked()
-                                {
-                                    self.origins = false;
-                                    self.nitro = true;
-                                    self.unity = false;
-                                    self.city = false;
-                                    self.classic_js = false;
-                                    switched = true;
-                                }
-                                if ui
-                                    .radio(is_city, self.i18n.text("rust.connection.client.city"))
-                                    .on_hover_text("https://habbocity.fr/hotel")
-                                    .clicked()
-                                {
-                                    self.origins = false;
-                                    self.nitro = true;
-                                    self.unity = false;
-                                    self.city = true;
-                                    self.classic_js = false;
-                                    self.attachment_host = "habbocity.fr".into();
-                                    self.allow_city_helper = true;
-                                    let _ = self.prepare_certificate();
-                                    switched = true;
-                                }
-                                if switched {
-                                    self.update_rules();
-                                    self.start_doctor_check();
-                                }
-                            });
-                        });
-                        ui.add_space(6.0);
-                        let rect = ui.available_rect_before_wrap();
-                        ui.painter().line_segment(
-                            [
-                                egui::pos2(rect.left(), rect.top()),
-                                egui::pos2(rect.right(), rect.top()),
-                            ],
-                            egui::Stroke::new(1.0_f32, palette.group_border),
-                        );
-                        ui.add_space(7.0);
-                        ui.horizontal(|ui| {
-                            ui.add_space(10.0);
-                            ui.vertical(|ui| {
-                                ui.label(self.i18n.text("tab.connection.version"));
-                                ui.add_space(3.0);
-                                ui.add(
-                                    egui::TextEdit::singleline(&mut self.hotel_version)
-                                        .desired_width((top_left_w - 28.0).max(160.0)),
-                                );
-                            });
-                        });
-                        ui.add_space(10.0);
-                    });
-                },
-            );
-
-            ui.add_space(10.0);
-
-            ui.allocate_ui_with_layout(
-                egui::vec2(top_right_w, 114.0),
-                egui::Layout::top_down(egui::Align::Min),
-                |ui| {
+            ui.spacing_mut().item_spacing.x = gap;
+            ui.vertical(|ui| {
+                ui.set_width(top_left_w);
+                group_box(ui, self.theme, egui::Margin::symmetric(12.0, 10.0), |ui| {
+                    ui.set_width((top_left_w - 26.0).max(240.0));
+                    section_heading(ui, &self.i18n.text("tab.connection.client"), palette);
                     ui.add_space(4.0);
-                    let input_w = (top_right_w - 64.0).max(120.0);
+                    ui.add_enabled_ui(idle, |ui| {
+                        let is_flash = !self.origins && !self.nitro;
+                        let is_origins = self.origins && !self.nitro;
+                        let is_unity = self.nitro && self.unity;
+                        let is_nitro = self.nitro && !self.unity && !self.city && !self.classic_js;
+                        let is_city = self.nitro && !self.unity && self.city;
+                        let is_classic_js = self.nitro && !self.unity && self.classic_js;
+                        let mut switched = false;
+                        ui.horizontal_wrapped(|ui| {
+                            ui.spacing_mut().item_spacing = egui::vec2(5.0, 5.0);
+                            if mode_chip(
+                                ui,
+                                is_flash,
+                                &self.i18n.text("tab.connection.client.flash"),
+                                palette,
+                            )
+                            .clicked()
+                            {
+                                self.origins = false;
+                                self.nitro = false;
+                                self.unity = false;
+                                self.city = false;
+                                self.classic_js = false;
+                                self.connection_port = "30000".into();
+                                if gearth_rust::attachment::ORIGINS_HOTELS
+                                    .contains(&self.attachment_host.as_str())
+                                    || self.attachment_host == "habbocity.fr"
+                                    || self.attachment_host == "habbo.fi"
+                                {
+                                    self.attachment_host = "game-fr.habbo.com".into();
+                                }
+                                switched = true;
+                            }
+                            if mode_chip(
+                                ui,
+                                is_classic_js,
+                                &self.i18n.text("rust.connection.client.classic_js"),
+                                palette,
+                            )
+                            .on_hover_text("Habbo Classic HTML5 (https://www.habbo.fi/hotel)")
+                            .clicked()
+                            {
+                                self.origins = false;
+                                self.nitro = true;
+                                self.unity = false;
+                                self.city = false;
+                                self.classic_js = true;
+                                self.attachment_host = "habbo.fi".into();
+                                let _ = self.prepare_certificate();
+                                switched = true;
+                            }
+                            if mode_chip(
+                                ui,
+                                is_origins,
+                                &self.i18n.text("tab.connection.client.origins"),
+                                palette,
+                            )
+                            .clicked()
+                            {
+                                self.origins = true;
+                                self.nitro = false;
+                                self.unity = false;
+                                self.city = false;
+                                self.classic_js = false;
+                                self.connection_port = "40001".into();
+                                if gearth_rust::attachment::FLASH_HOTELS
+                                    .contains(&self.attachment_host.as_str())
+                                    || self.attachment_host == "habbocity.fr"
+                                    || self.attachment_host == "habbo.fi"
+                                {
+                                    self.attachment_host = "game-od.habbo.com".into();
+                                }
+                                switched = true;
+                            }
+                            if mode_chip(
+                                ui,
+                                is_unity,
+                                &self.i18n.text("tab.connection.client.unity"),
+                                palette,
+                            )
+                            .clicked()
+                            {
+                                self.origins = false;
+                                self.nitro = true;
+                                self.unity = true;
+                                self.city = false;
+                                self.classic_js = false;
+                                switched = true;
+                            }
+                            if mode_chip(
+                                ui,
+                                is_nitro,
+                                &self.i18n.text("tab.connection.client.nitro"),
+                                palette,
+                            )
+                            .clicked()
+                            {
+                                self.origins = false;
+                                self.nitro = true;
+                                self.unity = false;
+                                self.city = false;
+                                self.classic_js = false;
+                                switched = true;
+                            }
+                            if mode_chip(
+                                ui,
+                                is_city,
+                                &self.i18n.text("rust.connection.client.city"),
+                                palette,
+                            )
+                            .on_hover_text("https://habbocity.fr/hotel")
+                            .clicked()
+                            {
+                                self.origins = false;
+                                self.nitro = true;
+                                self.unity = false;
+                                self.city = true;
+                                self.classic_js = false;
+                                self.attachment_host = "habbocity.fr".into();
+                                self.allow_city_helper = true;
+                                let _ = self.prepare_certificate();
+                                switched = true;
+                            }
+                        });
+                        if switched {
+                            self.update_rules();
+                            self.start_doctor_check();
+                        }
+                    });
+                    ui.add_space(6.0);
+                    let sep = ui.available_rect_before_wrap();
+                    ui.painter().line_segment(
+                        [
+                            egui::pos2(sep.left(), sep.top()),
+                            egui::pos2(sep.right(), sep.top()),
+                        ],
+                        egui::Stroke::new(1.0_f32, palette.divider),
+                    );
+                    ui.add_space(7.0);
+                    section_heading(ui, &self.i18n.text("tab.connection.version"), palette);
+                    ui.add_space(3.0);
+                    ui.add(
+                        egui::TextEdit::singleline(&mut self.hotel_version)
+                            .desired_width((top_left_w - 30.0).max(180.0)),
+                    );
+                });
+            });
+
+            ui.vertical(|ui| {
+                ui.set_width(top_right_w);
+                group_box(ui, self.theme, egui::Margin::symmetric(12.0, 10.0), |ui| {
+                    ui.set_width((top_right_w - 26.0).max(200.0));
+                    let input_w = (top_right_w - 92.0).max(120.0);
                     egui::Grid::new("classic-conn-inputs")
                         .num_columns(2)
-                        .spacing([8.0, 8.0])
+                        .spacing([10.0, 7.0])
                         .show(ui, |ui| {
-                            ui.label(self.i18n.text("tab.connection.port"));
+                            ui.label(
+                                egui::RichText::new(self.i18n.text("tab.connection.port"))
+                                    .color(palette.text_muted),
+                            );
                             if self.nitro {
                                 ui.add_enabled(
                                     idle,
@@ -2440,7 +2448,10 @@ impl Desktop {
                             }
                             ui.end_row();
 
-                            ui.label(self.i18n.text("tab.connection.host"));
+                            ui.label(
+                                egui::RichText::new(self.i18n.text("tab.connection.host"))
+                                    .color(palette.text_muted),
+                            );
                             if self.nitro {
                                 ui.add_enabled(
                                     false,
@@ -2454,10 +2465,11 @@ impl Desktop {
                                     gearth_rust::attachment::FLASH_HOTELS
                                 };
                                 ui.horizontal(|ui| {
+                                    ui.spacing_mut().item_spacing.x = 4.0;
                                     ui.add_enabled(
                                         idle && !self.auto_detect,
                                         egui::TextEdit::singleline(&mut self.attachment_host)
-                                            .desired_width((input_w - 28.0).max(90.0)),
+                                            .desired_width((input_w - 26.0).max(90.0)),
                                     );
                                     ui.add_enabled_ui(idle && !self.auto_detect, |ui| {
                                         egui::ComboBox::from_id_salt("attach-hotel")
@@ -2491,18 +2503,17 @@ impl Desktop {
                         });
                     ui.add_space(10.0);
                     ui.horizontal(|ui| {
-                        let btn_w = (top_right_w - 104.0).max(96.0);
+                        let btn_w = (top_right_w - 134.0).max(108.0);
                         if idle {
                             let enabled = !self.nitro || self.certificate_task.is_none();
-                            if ui
-                                .add_enabled(
-                                    enabled,
-                                    egui::Button::new(
-                                        self.i18n.text("tab.connection.button.connect"),
-                                    )
-                                    .min_size(egui::vec2(btn_w, 28.0)),
-                                )
-                                .clicked()
+                            if primary_button(
+                                ui,
+                                &self.i18n.text("tab.connection.button.connect"),
+                                palette,
+                                egui::vec2(btn_w, 30.0),
+                                enabled,
+                            )
+                            .clicked()
                             {
                                 if self.nitro {
                                     if let Err(e) = self.start_nitro() {
@@ -2512,12 +2523,13 @@ impl Desktop {
                                     self.start_flash_or_origins_attach();
                                 }
                             }
-                        } else if ui
-                            .add(
-                                egui::Button::new(self.i18n.text("tab.connection.button.abort"))
-                                    .min_size(egui::vec2(btn_w, 28.0)),
-                            )
-                            .clicked()
+                        } else if danger_button(
+                            ui,
+                            &self.i18n.text("tab.connection.button.abort"),
+                            palette,
+                            egui::vec2(btn_w, 30.0),
+                        )
+                        .clicked()
                         {
                             self.stop_connection();
                         }
@@ -2529,17 +2541,15 @@ impl Desktop {
                             ),
                         );
                     });
-                },
-            );
+                });
+            });
         });
 
         ui.add_space(10.0);
 
-        // Row 2 (exact Connection.fxml bottom grid):
-        // Left: Connection state label + tall centered bordered box
-        // Right: Bordered Host / Port read-only card
+        // Row 2: Equal-height Connection State card (left) + Active Host/Port card (right)
         let bot_left_w = (avail_w * 0.36).floor();
-        let bot_right_w = (avail_w - bot_left_w - 14.0).max(260.0);
+        let bot_right_w = (avail_w - bot_left_w - gap).max(260.0);
         let (state_text, state_color) = self.connection_state_display();
         let (mut connected_host, mut connected_port) =
             if self.relay.as_ref().is_some_and(Connection::connected) {
@@ -2566,291 +2576,285 @@ impl Desktop {
             };
 
         ui.horizontal_top(|ui| {
-            ui.allocate_ui_with_layout(
-                egui::vec2(bot_left_w, 92.0),
-                egui::Layout::top_down(egui::Align::Min),
-                |ui| {
-                    ui.label(self.i18n.text("tab.connection.state"));
-                    ui.add_space(4.0);
-                    group_box(ui, self.theme, egui::Margin::same(8.0), |ui| {
-                        ui.set_min_size(egui::vec2(bot_left_w - 18.0, 56.0));
-                        ui.centered_and_justified(|ui| {
-                            ui.label(egui::RichText::new(&state_text).color(state_color).strong());
+            ui.spacing_mut().item_spacing.x = gap;
+            ui.vertical(|ui| {
+                ui.set_width(bot_left_w);
+                group_box(ui, self.theme, egui::Margin::symmetric(12.0, 10.0), |ui| {
+                    ui.set_min_size(egui::vec2((bot_left_w - 26.0).max(160.0), 66.0));
+                    section_heading(ui, &self.i18n.text("tab.connection.state"), palette);
+                    ui.add_space(8.0);
+                    ui.horizontal(|ui| {
+                        let (dot_rect, _) =
+                            ui.allocate_exact_size(egui::vec2(10.0, 16.0), egui::Sense::hover());
+                        ui.painter()
+                            .circle_filled(dot_rect.center(), 4.5, state_color);
+                        ui.label(
+                            egui::RichText::new(&state_text)
+                                .size(14.5)
+                                .color(state_color)
+                                .strong(),
+                        );
+                    });
+                });
+            });
+
+            ui.vertical(|ui| {
+                ui.set_width(bot_right_w);
+                group_box(ui, self.theme, egui::Margin::symmetric(12.0, 10.0), |ui| {
+                    ui.set_min_size(egui::vec2((bot_right_w - 26.0).max(220.0), 66.0));
+                    let field_w = (bot_right_w - 110.0).max(150.0);
+                    egui::Grid::new("classic-conn-output")
+                        .num_columns(2)
+                        .spacing([12.0, 7.0])
+                        .show(ui, |ui| {
+                            ui.label(
+                                egui::RichText::new(self.i18n.text("tab.connection.host"))
+                                    .color(palette.text_muted),
+                            );
+                            ui.add_enabled(
+                                false,
+                                egui::TextEdit::singleline(&mut connected_host)
+                                    .desired_width(field_w),
+                            );
+                            ui.end_row();
+                            ui.label(
+                                egui::RichText::new(self.i18n.text("tab.connection.port"))
+                                    .color(palette.text_muted),
+                            );
+                            ui.add_enabled(
+                                false,
+                                egui::TextEdit::singleline(&mut connected_port)
+                                    .desired_width(field_w),
+                            );
+                            ui.end_row();
                         });
-                    });
-                },
-            );
-
-            ui.add_space(10.0);
-
-            ui.allocate_ui_with_layout(
-                egui::vec2(bot_right_w, 92.0),
-                egui::Layout::top_down(egui::Align::Min),
-                |ui| {
-                    ui.add_space(6.0);
-                    group_box(ui, self.theme, egui::Margin::symmetric(10.0, 10.0), |ui| {
-                        ui.set_width(bot_right_w - 22.0);
-                        let field_w = (bot_right_w - 100.0).max(150.0);
-                        egui::Grid::new("classic-conn-output")
-                            .num_columns(2)
-                            .spacing([12.0, 8.0])
-                            .show(ui, |ui| {
-                                ui.label(self.i18n.text("tab.connection.host"));
-                                ui.add_enabled(
-                                    false,
-                                    egui::TextEdit::singleline(&mut connected_host)
-                                        .desired_width(field_w),
-                                );
-                                ui.end_row();
-                                ui.label(self.i18n.text("tab.connection.port"));
-                                ui.add_enabled(
-                                    false,
-                                    egui::TextEdit::singleline(&mut connected_port)
-                                        .desired_width(field_w),
-                                );
-                                ui.end_row();
-                            });
-                    });
-                },
-            );
+                });
+            });
         });
 
-        ui.add_space(6.0);
+        ui.add_space(8.0);
         if let Some(error) = &self.connection_error {
-            ui.colored_label(egui::Color32::from_rgb(0xc9, 0x30, 0x2c), error);
-            ui.add_space(4.0);
+            ui.colored_label(palette.danger_accent, error);
+            ui.add_space(6.0);
         }
 
         self.show_connection_profiles_bar(ui, idle, palette);
-        ui.add_space(6.0);
+        ui.add_space(8.0);
         self.show_connection_doctor(ui, idle, palette);
-        ui.add_space(6.0);
+        ui.add_space(8.0);
 
-        // Expandable mode-specific details below the iconic 2x2 Connection.fxml grid
+        // Mode-specific details directly inside the outer connection ScrollArea (no nested scroll traps).
         if self.nitro {
-            egui::ScrollArea::vertical()
-                .id_salt("nitro_connection_panel")
-                .show(ui, |ui| {
-                    self.nitro_connection(ui);
-                });
+            self.nitro_connection(ui);
             return;
         }
 
         egui::CollapsingHeader::new(self.i18n.text("rust.connection.options"))
             .id_salt("connection-advanced-drawer")
             .show(ui, |ui| {
-                egui::ScrollArea::vertical()
-                    .id_salt("connection_options_scroll")
-                    .max_height(260.0)
-                    .show(ui, |ui| {
-                        let hotels = if self.origins {
-                            gearth_rust::attachment::ORIGINS_HOTELS
-                        } else {
-                            gearth_rust::attachment::FLASH_HOTELS
-                        };
-                        ui.horizontal(|ui| {
-                            let trimmed = self.attachment_host.trim().to_owned();
-                            let is_saved = !trimmed.is_empty()
-                                && self
-                                    .custom_hotels
-                                    .iter()
-                                    .any(|h| h.eq_ignore_ascii_case(&trimmed));
-                            let is_builtin =
-                                hotels.iter().any(|h| h.eq_ignore_ascii_case(&trimmed));
-                            if !trimmed.is_empty()
-                                && !is_builtin
-                                && !is_saved
-                                && ui
-                                    .button(self.i18n.text("rust.connection.save_hotel"))
-                                    .clicked()
-                            {
-                                self.custom_hotels.push(trimmed);
-                                self.save_settings();
-                            } else if is_saved
-                                && ui
-                                    .button(self.i18n.text("rust.connection.remove_hotel"))
-                                    .clicked()
-                            {
-                                self.custom_hotels
-                                    .retain(|h| !h.eq_ignore_ascii_case(&trimmed));
-                                self.save_settings();
-                            }
-                            if ui
-                                .add_enabled(
-                                    idle,
-                                    egui::Button::new(
-                                        self.i18n.text("rust.connection.recover_redirects"),
-                                    ),
-                                )
-                                .clicked()
-                            {
-                                self.status =
-                                    match gearth_rust::attachment::HostsRedirect::recover_stale(
-                                        &gearth_rust::attachment::HostsRedirect::system_path(),
-                                    ) {
-                                        Ok(()) => {
-                                            self.i18n.text("rust.connection.redirects_removed")
-                                        }
-                                        Err(e) => e.to_string(),
-                                    };
-                            }
-                        });
-                        #[cfg(target_os = "macos")]
-                        if !self.origins
+                group_box(ui, self.theme, egui::Margin::symmetric(12.0, 10.0), |ui| {
+                    ui.set_width((avail_w - 30.0).max(520.0));
+                    let hotels = if self.origins {
+                        gearth_rust::attachment::ORIGINS_HOTELS
+                    } else {
+                        gearth_rust::attachment::FLASH_HOTELS
+                    };
+                    ui.horizontal(|ui| {
+                        let trimmed = self.attachment_host.trim().to_owned();
+                        let is_saved = !trimmed.is_empty()
+                            && self
+                                .custom_hotels
+                                .iter()
+                                .any(|h| h.eq_ignore_ascii_case(&trimmed));
+                        let is_builtin = hotels.iter().any(|h| h.eq_ignore_ascii_case(&trimmed));
+                        if !trimmed.is_empty()
+                            && !is_builtin
+                            && !is_saved
                             && ui
-                                .add_enabled(
-                                    idle,
-                                    egui::Button::new(self.i18n.text("alert.macosflash.title")),
-                                )
-                                .on_hover_text(self.i18n.text("alert.macosflash.content"))
+                                .button(self.i18n.text("rust.connection.save_hotel"))
                                 .clicked()
                         {
-                            self.status = match gearth_platform::prepare_macos_flash_client() {
-                                Ok(backup) => format!(
-                                    "{} (backup: {})",
-                                    self.i18n.text("alert.macosflash.title"),
-                                    backup.display()
-                                ),
-                                Err(e) => {
-                                    format!("{}: {e}", self.i18n.text("alert.macosflash.failed"))
-                                }
-                            };
-                        }
-                        ui.checkbox(
-                            &mut self.flash_auto,
-                            self.i18n.text("rust.connection.flash_crypto"),
-                        );
-                        ui.horizontal(|ui| {
-                            if ui
-                                .button(self.i18n.text("rust.connection.refresh"))
+                            self.custom_hotels.push(trimmed);
+                            self.save_settings();
+                        } else if is_saved
+                            && ui
+                                .button(self.i18n.text("rust.connection.remove_hotel"))
                                 .clicked()
-                            {
-                                match gearth_platform::habbo_processes() {
-                                    Ok(processes) => self.client_processes = processes,
-                                    Err(e) => self.status = e.to_string(),
-                                }
+                        {
+                            self.custom_hotels
+                                .retain(|h| !h.eq_ignore_ascii_case(&trimmed));
+                            self.save_settings();
+                        }
+                        if ui
+                            .add_enabled(
+                                idle,
+                                egui::Button::new(
+                                    self.i18n.text("rust.connection.recover_redirects"),
+                                ),
+                            )
+                            .clicked()
+                        {
+                            self.status =
+                                match gearth_rust::attachment::HostsRedirect::recover_stale(
+                                    &gearth_rust::attachment::HostsRedirect::system_path(),
+                                ) {
+                                    Ok(()) => self.i18n.text("rust.connection.redirects_removed"),
+                                    Err(e) => e.to_string(),
+                                };
+                        }
+                    });
+                    #[cfg(target_os = "macos")]
+                    if !self.origins
+                        && ui
+                            .add_enabled(
+                                idle,
+                                egui::Button::new(self.i18n.text("alert.macosflash.title")),
+                            )
+                            .on_hover_text(self.i18n.text("alert.macosflash.content"))
+                            .clicked()
+                    {
+                        self.status = match gearth_platform::prepare_macos_flash_client() {
+                            Ok(backup) => format!(
+                                "{} (backup: {})",
+                                self.i18n.text("alert.macosflash.title"),
+                                backup.display()
+                            ),
+                            Err(e) => {
+                                format!("{}: {e}", self.i18n.text("alert.macosflash.failed"))
                             }
-                            egui::ComboBox::from_id_salt("flash-process")
-                                .selected_text(if self.flash_pid == 0 {
-                                    self.i18n.text("rust.connection.automatic")
-                                } else {
-                                    format!("PID {}", self.flash_pid)
-                                })
-                                .show_ui(ui, |ui| {
+                        };
+                    }
+                    ui.checkbox(
+                        &mut self.flash_auto,
+                        self.i18n.text("rust.connection.flash_crypto"),
+                    );
+                    ui.horizontal(|ui| {
+                        if ui
+                            .button(self.i18n.text("rust.connection.refresh"))
+                            .clicked()
+                        {
+                            match gearth_platform::habbo_processes() {
+                                Ok(processes) => self.client_processes = processes,
+                                Err(e) => self.status = e.to_string(),
+                            }
+                        }
+                        egui::ComboBox::from_id_salt("flash-process")
+                            .selected_text(if self.flash_pid == 0 {
+                                self.i18n.text("rust.connection.automatic")
+                            } else {
+                                format!("PID {}", self.flash_pid)
+                            })
+                            .show_ui(ui, |ui| {
+                                ui.selectable_value(
+                                    &mut self.flash_pid,
+                                    0,
+                                    self.i18n.text("rust.connection.automatic"),
+                                );
+                                for p in &self.client_processes {
                                     ui.selectable_value(
                                         &mut self.flash_pid,
-                                        0,
-                                        self.i18n.text("rust.connection.automatic"),
+                                        p.pid,
+                                        format!("{} - PID {}", p.executable, p.pid),
                                     );
-                                    for p in &self.client_processes {
-                                        ui.selectable_value(
-                                            &mut self.flash_pid,
-                                            p.pid,
-                                            format!("{} - PID {}", p.executable, p.pid),
-                                        );
-                                    }
-                                });
-                        });
-                        ui.separator();
-                        egui::Grid::new("connection-manual-options")
-                            .spacing([12.0, 6.0])
-                            .show(ui, |ui| {
-                                ui.label(self.i18n.text("rust.connection.local"));
-                                ui.add_enabled(
-                                    idle,
-                                    egui::TextEdit::singleline(&mut self.listen)
-                                        .desired_width(280.0),
-                                );
-                                ui.end_row();
-                                ui.label(self.i18n.text("rust.connection.remote"));
-                                ui.add_enabled(
-                                    idle,
-                                    egui::TextEdit::singleline(&mut self.remote)
-                                        .desired_width(280.0),
-                                );
-                                ui.end_row();
-                                ui.label(self.i18n.text("rust.connection.client_identifier"));
-                                ui.text_edit_singleline(&mut self.client_identifier);
-                                ui.end_row();
-                                ui.label(self.i18n.text("rust.connection.packet_identifiers"));
-                                ui.text_edit_singleline(&mut self.packet_database);
-                                ui.end_row();
-                                ui.label(self.i18n.text("rust.connection.outgoing_key"));
-                                ui.add(
-                                    egui::TextEdit::singleline(&mut self.outgoing_key)
-                                        .password(true),
-                                );
-                                ui.end_row();
-                                ui.label(self.i18n.text("rust.connection.incoming_key"));
-                                ui.add(
-                                    egui::TextEdit::singleline(&mut self.incoming_key)
-                                        .password(true),
-                                );
-                                ui.end_row();
-                            });
-                        ui.horizontal(|ui| {
-                            if ui
-                                .add_enabled(
-                                    idle && self.packet_download.is_none(),
-                                    egui::Button::new(self.i18n.text("rust.connection.load_sulek")),
-                                )
-                                .clicked()
-                            {
-                                let version = self.hotel_version.clone();
-                                let origins = self.origins;
-                                let socks = match configured_socks(
-                                    self.socks_enabled,
-                                    &self.socks_proxy,
-                                    &self.socks_user,
-                                    &self.socks_password,
-                                ) {
-                                    Ok(socks) => socks,
-                                    Err(error) => {
-                                        self.status = error.to_string();
-                                        return;
-                                    }
-                                };
-                                let (send, receive) = std::sync::mpsc::channel();
-                                self.packet_download = Some(receive);
-                                self.status = self.i18n.text("rust.connection.loading_identifiers");
-                                std::thread::spawn(move || {
-                                    let _ = send.send(PacketInfoManager::fetch_sulek_for_proxy(
-                                        &version, origins, socks,
-                                    ));
-                                });
-                            }
-                            ui.label(format!(
-                                "{} {}",
-                                self.packet_info.entries().len(),
-                                self.i18n.text("rust.connection.identifier_count")
-                            ));
-                            if idle
-                                && ui
-                                    .button(self.i18n.text("rust.connection.listen"))
-                                    .clicked()
-                            {
-                                match self.listen.parse() {
-                                    Ok(listen) => match self.relay_options().and_then(|options| {
-                                        Relay::start_with_options(
-                                            Config {
-                                                listen,
-                                                remote: self.remote.trim().to_owned(),
-                                            },
-                                            options,
-                                        )
-                                    }) {
-                                        Ok((relay, events)) => {
-                                            self.relay = Some(Connection::Tcp(relay));
-                                            self.events = Some(events);
-                                            self.update_rules();
-                                        }
-                                        Err(e) => self.status = e.to_string(),
-                                    },
-                                    Err(e) => self.status = format!("Invalid local address: {e}"),
                                 }
-                            }
-                        });
+                            });
                     });
+                    ui.separator();
+                    egui::Grid::new("connection-manual-options")
+                        .spacing([12.0, 6.0])
+                        .show(ui, |ui| {
+                            ui.label(self.i18n.text("rust.connection.local"));
+                            ui.add_enabled(
+                                idle,
+                                egui::TextEdit::singleline(&mut self.listen).desired_width(280.0),
+                            );
+                            ui.end_row();
+                            ui.label(self.i18n.text("rust.connection.remote"));
+                            ui.add_enabled(
+                                idle,
+                                egui::TextEdit::singleline(&mut self.remote).desired_width(280.0),
+                            );
+                            ui.end_row();
+                            ui.label(self.i18n.text("rust.connection.client_identifier"));
+                            ui.text_edit_singleline(&mut self.client_identifier);
+                            ui.end_row();
+                            ui.label(self.i18n.text("rust.connection.packet_identifiers"));
+                            ui.text_edit_singleline(&mut self.packet_database);
+                            ui.end_row();
+                            ui.label(self.i18n.text("rust.connection.outgoing_key"));
+                            ui.add(
+                                egui::TextEdit::singleline(&mut self.outgoing_key).password(true),
+                            );
+                            ui.end_row();
+                            ui.label(self.i18n.text("rust.connection.incoming_key"));
+                            ui.add(
+                                egui::TextEdit::singleline(&mut self.incoming_key).password(true),
+                            );
+                            ui.end_row();
+                        });
+                    ui.horizontal(|ui| {
+                        if ui
+                            .add_enabled(
+                                idle && self.packet_download.is_none(),
+                                egui::Button::new(self.i18n.text("rust.connection.load_sulek")),
+                            )
+                            .clicked()
+                        {
+                            let version = self.hotel_version.clone();
+                            let origins = self.origins;
+                            let socks = match configured_socks(
+                                self.socks_enabled,
+                                &self.socks_proxy,
+                                &self.socks_user,
+                                &self.socks_password,
+                            ) {
+                                Ok(socks) => socks,
+                                Err(error) => {
+                                    self.status = error.to_string();
+                                    return;
+                                }
+                            };
+                            let (send, receive) = std::sync::mpsc::channel();
+                            self.packet_download = Some(receive);
+                            self.status = self.i18n.text("rust.connection.loading_identifiers");
+                            std::thread::spawn(move || {
+                                let _ = send.send(PacketInfoManager::fetch_sulek_for_proxy(
+                                    &version, origins, socks,
+                                ));
+                            });
+                        }
+                        ui.label(format!(
+                            "{} {}",
+                            self.packet_info.entries().len(),
+                            self.i18n.text("rust.connection.identifier_count")
+                        ));
+                        if idle
+                            && ui
+                                .button(self.i18n.text("rust.connection.listen"))
+                                .clicked()
+                        {
+                            match self.listen.parse() {
+                                Ok(listen) => match self.relay_options().and_then(|options| {
+                                    Relay::start_with_options(
+                                        Config {
+                                            listen,
+                                            remote: self.remote.trim().to_owned(),
+                                        },
+                                        options,
+                                    )
+                                }) {
+                                    Ok((relay, events)) => {
+                                        self.relay = Some(Connection::Tcp(relay));
+                                        self.events = Some(events);
+                                        self.update_rules();
+                                    }
+                                    Err(e) => self.status = e.to_string(),
+                                },
+                                Err(e) => self.status = format!("Invalid local address: {e}"),
+                            }
+                        }
+                    });
+                });
             });
     }
     fn stop_connection(&mut self) {
@@ -3059,13 +3063,14 @@ impl Desktop {
         {
             self.start_doctor_check();
         }
-        let ok_color = egui::Color32::from_rgb(0x2e, 0xa0, 0x43);
-        let warn_color = egui::Color32::from_rgb(0xd9, 0x82, 0x2b);
-        let err_color = egui::Color32::from_rgb(0xd9, 0x3b, 0x3b);
+        let ok_color = palette.success_accent;
+        let warn_color = palette.warning_accent;
+        let err_color = palette.danger_accent;
         let mut pending_fix: Option<doctor::FixAction> = None;
         let mut trigger_refresh = false;
 
-        group_box(ui, self.theme, egui::Margin::symmetric(8.0, 5.0), |ui| {
+        group_box(ui, self.theme, egui::Margin::symmetric(12.0, 8.0), |ui| {
+            ui.set_width((ui.available_width()).max(300.0));
             ui.horizontal(|ui| {
                 let (dot_color, summary_text) =
                     if self.doctor_task.is_some() && self.doctor_report.is_none() {
@@ -3095,12 +3100,12 @@ impl Desktop {
                     };
 
                 let (dot_rect, _) =
-                    ui.allocate_exact_size(egui::vec2(10.0, 14.0), egui::Sense::hover());
+                    ui.allocate_exact_size(egui::vec2(10.0, 16.0), egui::Sense::hover());
                 ui.painter()
-                    .circle_filled(dot_rect.center(), 4.5, dot_color);
+                    .circle_filled(dot_rect.center(), 4.0, dot_color);
 
                 let (chev_rect, chev_resp) =
-                    ui.allocate_exact_size(egui::vec2(10.0, 14.0), egui::Sense::click());
+                    ui.allocate_exact_size(egui::vec2(10.0, 16.0), egui::Sense::click());
                 if ui.is_rect_visible(chev_rect) {
                     let c = chev_rect.center();
                     let pts = if self.doctor_expanded {
@@ -3118,7 +3123,7 @@ impl Desktop {
                     };
                     ui.painter().add(egui::Shape::convex_polygon(
                         pts,
-                        ui.visuals().text_color(),
+                        palette.text_muted,
                         egui::Stroke::NONE,
                     ));
                 }
@@ -3137,7 +3142,7 @@ impl Desktop {
                 {
                     self.doctor_expanded = !self.doctor_expanded;
                 }
-                ui.label(egui::RichText::new("·").color(palette.text_muted));
+                ui.add_space(4.0);
                 ui.label(egui::RichText::new(summary_text).color(dot_color).small());
 
                 ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
@@ -3158,7 +3163,16 @@ impl Desktop {
 
             if self.doctor_expanded {
                 if let Some(report) = &self.doctor_report {
-                    ui.add_space(4.0);
+                    ui.add_space(6.0);
+                    let sep = ui.available_rect_before_wrap();
+                    ui.painter().line_segment(
+                        [
+                            egui::pos2(sep.left(), sep.top()),
+                            egui::pos2(sep.right(), sep.top()),
+                        ],
+                        egui::Stroke::new(1.0_f32, palette.divider),
+                    );
+                    ui.add_space(6.0);
                     for item in &report.items {
                         let color = match item.severity {
                             doctor::CheckSeverity::Ok => ok_color,
@@ -3271,44 +3285,27 @@ impl Desktop {
         let mut save_profile_name: Option<String> = None;
         let mut delete_profile_name: Option<String> = None;
 
-        ui.horizontal(|ui| {
-            ui.spacing_mut().item_spacing.x = 5.0;
-            ui.label(
-                egui::RichText::new(self.i18n.text("rust.profiles.label"))
-                    .small()
-                    .strong(),
-            );
-            let selected_label = if self.active_profile_name.is_empty() {
-                self.i18n.text("rust.profiles.select")
-            } else {
-                self.active_profile_name.clone()
-            };
-            ui.add_enabled_ui(idle, |ui| {
-                egui::ComboBox::from_id_salt("connection-profiles-combo")
-                    .width(155.0)
-                    .selected_text(selected_label)
-                    .show_ui(ui, |ui| {
-                        ui.label(
-                            egui::RichText::new(self.i18n.text("rust.profiles.builtin"))
-                                .small()
-                                .color(palette.text_muted),
-                        );
-                        for p in &builtins {
-                            if ui
-                                .selectable_label(self.active_profile_name == p.name, &p.name)
-                                .clicked()
-                            {
-                                apply_profile = Some(p.clone());
-                            }
-                        }
-                        if !self.connection_profiles.is_empty() {
-                            ui.separator();
+        group_box(ui, self.theme, egui::Margin::symmetric(12.0, 7.0), |ui| {
+            ui.set_width((ui.available_width()).max(300.0));
+            ui.horizontal(|ui| {
+                ui.spacing_mut().item_spacing.x = 6.0;
+                section_heading(ui, &self.i18n.text("rust.profiles.label"), palette);
+                let selected_label = if self.active_profile_name.is_empty() {
+                    self.i18n.text("rust.profiles.select")
+                } else {
+                    self.active_profile_name.clone()
+                };
+                ui.add_enabled_ui(idle, |ui| {
+                    egui::ComboBox::from_id_salt("connection-profiles-combo")
+                        .width(175.0)
+                        .selected_text(selected_label)
+                        .show_ui(ui, |ui| {
                             ui.label(
-                                egui::RichText::new(self.i18n.text("rust.profiles.saved"))
+                                egui::RichText::new(self.i18n.text("rust.profiles.builtin"))
                                     .small()
                                     .color(palette.text_muted),
                             );
-                            for p in &self.connection_profiles {
+                            for p in &builtins {
                                 if ui
                                     .selectable_label(self.active_profile_name == p.name, &p.name)
                                     .clicked()
@@ -3316,43 +3313,76 @@ impl Desktop {
                                     apply_profile = Some(p.clone());
                                 }
                             }
-                        }
-                    });
-            });
+                            if !self.connection_profiles.is_empty() {
+                                ui.separator();
+                                ui.label(
+                                    egui::RichText::new(self.i18n.text("rust.profiles.saved"))
+                                        .small()
+                                        .color(palette.text_muted),
+                                );
+                                for p in &self.connection_profiles {
+                                    if ui
+                                        .selectable_label(
+                                            self.active_profile_name == p.name,
+                                            &p.name,
+                                        )
+                                        .clicked()
+                                    {
+                                        apply_profile = Some(p.clone());
+                                    }
+                                }
+                            }
+                        });
+                });
 
-            let is_custom_active = !self.active_profile_name.is_empty()
-                && self
-                    .connection_profiles
-                    .iter()
-                    .any(|p| p.name.eq_ignore_ascii_case(&self.active_profile_name));
-            if is_custom_active
-                && ui
-                    .add_enabled(idle, egui::Button::new("×").small())
-                    .on_hover_text(self.i18n.text("rust.profiles.delete"))
-                    .clicked()
-            {
-                delete_profile_name = Some(self.active_profile_name.clone());
-            }
+                let is_custom_active = !self.active_profile_name.is_empty()
+                    && self
+                        .connection_profiles
+                        .iter()
+                        .any(|p| p.name.eq_ignore_ascii_case(&self.active_profile_name));
+                if is_custom_active {
+                    let del_clicked = ui
+                        .add_enabled_ui(idle, |ui| {
+                            vector_icon_button(
+                                ui,
+                                VectorIcon::Close,
+                                egui::vec2(22.0, 22.0),
+                                10.0,
+                                None,
+                                palette.danger_accent,
+                            )
+                            .on_hover_text(self.i18n.text("rust.profiles.delete"))
+                            .clicked()
+                        })
+                        .inner;
+                    if del_clicked {
+                        delete_profile_name = Some(self.active_profile_name.clone());
+                    }
+                }
 
-            ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                let can_save = !self.new_profile_name.trim().is_empty();
-                if ui
-                    .add_enabled(
-                        can_save,
-                        egui::Button::new(self.i18n.text("rust.profiles.save")).small(),
-                    )
-                    .clicked()
-                {
-                    save_profile_name = Some(self.new_profile_name.trim().to_owned());
-                }
-                let edit = ui.add(
-                    egui::TextEdit::singleline(&mut self.new_profile_name)
-                        .desired_width(120.0)
-                        .hint_text(self.i18n.text("rust.profiles.name_hint")),
-                );
-                if can_save && edit.lost_focus() && ui.input(|i| i.key_pressed(egui::Key::Enter)) {
-                    save_profile_name = Some(self.new_profile_name.trim().to_owned());
-                }
+                ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                    let can_save = !self.new_profile_name.trim().is_empty();
+                    if ui
+                        .add_enabled(
+                            can_save,
+                            egui::Button::new(self.i18n.text("rust.profiles.save")).small(),
+                        )
+                        .clicked()
+                    {
+                        save_profile_name = Some(self.new_profile_name.trim().to_owned());
+                    }
+                    let edit = ui.add(
+                        egui::TextEdit::singleline(&mut self.new_profile_name)
+                            .desired_width(140.0)
+                            .hint_text(self.i18n.text("rust.profiles.name_hint")),
+                    );
+                    if can_save
+                        && edit.lost_focus()
+                        && ui.input(|i| i.key_pressed(egui::Key::Enter))
+                    {
+                        save_profile_name = Some(self.new_profile_name.trim().to_owned());
+                    }
+                });
             });
         });
 
@@ -3649,215 +3679,282 @@ impl Desktop {
     }
 
     fn nitro_connection(&mut self, ui: &mut egui::Ui) {
-        ui.label(self.i18n.text(if self.unity {
-            "rust.browser.unity_connection"
-        } else if self.classic_js {
-            "rust.browser.classic_js_connection"
-        } else if self.city {
-            "rust.browser.city_connection"
-        } else {
-            "rust.browser.nitro_connection"
-        }));
-        if self.city {
-            ui.hyperlink_to(
-                self.i18n.text("rust.browser.open_habbocity"),
-                "https://habbocity.fr/hotel",
-            );
-        } else if self.classic_js {
-            ui.hyperlink_to(
-                self.i18n.text("rust.browser.open_habbo_fi"),
-                "https://www.habbo.fi/hotel",
-            );
-        }
-        ui.horizontal(|ui| {
-            ui.label(self.i18n.text("rust.browser.local_address"));
-            ui.add_enabled(
-                self.relay.is_none(),
-                egui::TextEdit::singleline(&mut self.listen),
-            );
-        });
-        ui.add_enabled(
-            self.relay.is_none(),
-            egui::Checkbox::new(
-                &mut self.system_proxy,
-                self.i18n.text("rust.browser.configure_proxy"),
-            ),
-        );
-        if !self.unity {
-            ui.indent("pac-proxy-indent", |ui| {
-                ui.add_enabled(
-                    self.relay.is_none() && self.system_proxy,
-                    egui::Checkbox::new(
-                        &mut self.system_proxy_pac,
-                        self.i18n.text("rust.browser.pac_proxy"),
-                    ),
-                );
-            });
-        }
-        ui.label(self.i18n.text("rust.browser.proxy_hint"));
-        if ui
-            .add_enabled(
-                self.relay.is_none(),
-                egui::Button::new(self.i18n.text("rust.browser.restore_proxy")),
-            )
-            .clicked()
-        {
-            self.status = match gearth_platform::recover_system_proxy() {
-                Ok(()) => self.i18n.text("rust.browser.proxy_restored"),
-                Err(e) => e.to_string(),
-            };
-        }
-        if ui
-            .add_enabled(
-                self.relay.is_none() && self.certificate_task.is_none(),
-                egui::Button::new(self.i18n.text("rust.browser.prepare_certificate")),
-            )
-            .clicked()
-        {
-            self.status = match self.prepare_certificate() {
-                Ok(()) => self.i18n.text("rust.browser.certificate_ready"),
-                Err(e) => e.to_string(),
-            };
-        }
-        if let Some((path, der)) = self.public_certificate.clone() {
-            ui.label(format!(
-                "{}: {}",
-                self.i18n.text("rust.browser.public_certificate"),
-                path.display()
-            ));
-            ui.label(self.i18n.text("rust.browser.certificate_hint"));
+        let palette = self.theme.palette_with_accent(self.custom_accent);
+        let idle = self.relay.is_none();
+        let avail_w = ui.available_width().max(580.0);
+
+        group_box(ui, self.theme, egui::Margin::symmetric(12.0, 10.0), |ui| {
+            ui.set_width((avail_w - 26.0).max(520.0));
             ui.horizontal(|ui| {
-                let available = self.relay.is_none() && self.certificate_task.is_none();
-                let action = if ui
-                    .add_enabled(
-                        available,
-                        egui::Button::new(self.i18n.text("rust.browser.install_certificate")),
-                    )
-                    .clicked()
-                {
-                    Some(true)
-                } else if ui
-                    .add_enabled(
-                        available,
-                        egui::Button::new(self.i18n.text("rust.browser.remove_certificate")),
-                    )
-                    .clicked()
-                {
-                    Some(false)
-                } else {
-                    None
-                };
-                if let Some(install) = action {
-                    let (send, receive) = std::sync::mpsc::channel();
-                    self.certificate_task = Some(receive);
-                    self.status = "Waiting for certificate operation...".into();
-                    std::thread::spawn(move || {
-                        let result = if install {
-                            gearth_platform::install_root_certificate(&path)
-                        } else {
-                            gearth_platform::remove_root_certificate(&der)
-                        }
-                        .map(|()| {
-                            if install {
-                                "Certificate installed".into()
-                            } else {
-                                "Certificate removed".into()
-                            }
-                        });
-                        let _ = send.send(result);
-                    });
-                }
+                section_heading(
+                    ui,
+                    &self.i18n.text(if self.unity {
+                        "rust.browser.unity_connection"
+                    } else if self.classic_js {
+                        "rust.browser.classic_js_connection"
+                    } else if self.city {
+                        "rust.browser.city_connection"
+                    } else {
+                        "rust.browser.nitro_connection"
+                    }),
+                    palette,
+                );
+                ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                    if self.city {
+                        ui.hyperlink_to(
+                            self.i18n.text("rust.browser.open_habbocity"),
+                            "https://habbocity.fr/hotel",
+                        );
+                    } else if self.classic_js {
+                        ui.hyperlink_to(
+                            self.i18n.text("rust.browser.open_habbo_fi"),
+                            "https://www.habbo.fi/hotel",
+                        );
+                    }
+                });
             });
-        }
-        if self.unity {
-            ui.label(self.i18n.text("rust.browser.unity_identifiers"));
+            ui.add_space(6.0);
+
             ui.add_enabled(
-                self.relay.is_none(),
-                egui::TextEdit::singleline(&mut self.packet_database),
+                idle,
+                egui::Checkbox::new(
+                    &mut self.system_proxy,
+                    self.i18n.text("rust.browser.configure_proxy"),
+                ),
             );
-            ui.label(self.i18n.text("rust.browser.unity_hint"));
-            self.browser_socks_options(ui, "unity-socks-options");
-            ui.label(self.i18n.text("rust.browser.manual_proxy_hint"));
-        } else if self.classic_js {
-            ui.label(self.i18n.text("rust.connection.packet_identifiers"));
-            ui.add_enabled(
-                self.relay.is_none(),
-                egui::TextEdit::singleline(&mut self.packet_database),
-            );
-            self.browser_socks_options(ui, "classic-js-socks-options");
-            ui.label(self.i18n.text("rust.browser.manual_proxy_hint"));
-        } else {
-            egui::CollapsingHeader::new(self.i18n.text("rust.browser.nitro_options")).show(
-                ui,
-                |ui| {
-                    ui.label(self.i18n.text("rust.connection.packet_identifiers"));
-                    ui.text_edit_singleline(&mut self.packet_database);
-                    ui.label(self.i18n.text("rust.browser.websocket_hint"));
-                    ui.add(egui::TextEdit::multiline(&mut self.nitro_urls).desired_rows(3));
-                    ui.label(self.i18n.text("rust.browser.city_keys"));
-                    ui.text_edit_singleline(&mut self.city_key_path);
+            if !self.unity {
+                ui.indent("pac-proxy-indent", |ui| {
                     ui.add_enabled(
-                        self.relay.is_none(),
+                        idle && self.system_proxy,
                         egui::Checkbox::new(
-                            &mut self.allow_city_helper,
-                            self.i18n.text("rust.browser.city_helper"),
+                            &mut self.system_proxy_pac,
+                            self.i18n.text("rust.browser.pac_proxy"),
                         ),
                     );
-                    self.browser_socks_options(ui, "nitro-socks-options");
-                    ui.label(self.i18n.text("rust.browser.manual_proxy_hint"));
-                },
+                });
+            }
+            ui.label(
+                egui::RichText::new(self.i18n.text("rust.browser.proxy_hint"))
+                    .small()
+                    .color(palette.text_muted),
             );
-            ui.horizontal(|ui| {
+            ui.add_space(6.0);
+
+            // Certificate & Proxy actions in one clean horizontal action bar
+            ui.horizontal_wrapped(|ui| {
+                let cert_ready = idle && self.certificate_task.is_none();
                 if ui
                     .add_enabled(
-                        self.relay.is_none() && self.packet_download.is_none(),
-                        egui::Button::new(self.i18n.text("rust.browser.load_nitro_identifiers")),
+                        cert_ready,
+                        egui::Button::new(self.i18n.text("rust.browser.prepare_certificate")),
                     )
                     .clicked()
                 {
-                    let socks = match configured_socks(
-                        self.socks_enabled,
-                        &self.socks_proxy,
-                        &self.socks_user,
-                        &self.socks_password,
-                    ) {
-                        Ok(socks) => socks,
-                        Err(error) => {
-                            self.status = error.to_string();
-                            return;
-                        }
+                    self.status = match self.prepare_certificate() {
+                        Ok(()) => self.i18n.text("rust.browser.certificate_ready"),
+                        Err(e) => e.to_string(),
                     };
-                    let (send, receive) = std::sync::mpsc::channel();
-                    self.packet_download = Some(receive);
-                    self.status = self.i18n.text("rust.connection.loading_identifiers");
-                    std::thread::spawn(move || {
-                        let _ = send.send(fetch_nitro_metadata(socks));
-                    });
                 }
-                ui.label(format!(
-                    "{} {}",
-                    self.packet_info.entries().len(),
-                    self.i18n.text("rust.connection.identifier_count")
-                ));
+                if let Some((path, der)) = self.public_certificate.clone() {
+                    let action = if ui
+                        .add_enabled(
+                            cert_ready,
+                            egui::Button::new(self.i18n.text("rust.browser.install_certificate")),
+                        )
+                        .clicked()
+                    {
+                        Some(true)
+                    } else if ui
+                        .add_enabled(
+                            cert_ready,
+                            egui::Button::new(self.i18n.text("rust.browser.remove_certificate")),
+                        )
+                        .clicked()
+                    {
+                        Some(false)
+                    } else {
+                        None
+                    };
+                    if let Some(install) = action {
+                        let (send, receive) = std::sync::mpsc::channel();
+                        self.certificate_task = Some(receive);
+                        self.status = "Waiting for certificate operation...".into();
+                        std::thread::spawn(move || {
+                            let result = if install {
+                                gearth_platform::install_root_certificate(&path)
+                            } else {
+                                gearth_platform::remove_root_certificate(&der)
+                            }
+                            .map(|()| {
+                                if install {
+                                    "Certificate installed".into()
+                                } else {
+                                    "Certificate removed".into()
+                                }
+                            });
+                            let _ = send.send(result);
+                        });
+                    }
+                }
+                if ui
+                    .add_enabled(
+                        idle,
+                        egui::Button::new(self.i18n.text("rust.browser.restore_proxy")),
+                    )
+                    .clicked()
+                {
+                    self.status = match gearth_platform::recover_system_proxy() {
+                        Ok(()) => self.i18n.text("rust.browser.proxy_restored"),
+                        Err(e) => e.to_string(),
+                    };
+                }
             });
-        }
-        if self.relay.is_none() {
-            if ui
-                .add_enabled(
-                    self.certificate_task.is_none(),
-                    egui::Button::new(self.i18n.text("rust.browser.start_proxy")),
-                )
-                .clicked()
-            {
-                if let Err(e) = self.start_nitro() {
-                    self.status = e.to_string();
-                }
+
+            if let Some((path, _)) = &self.public_certificate {
+                ui.add_space(4.0);
+                ui.label(
+                    egui::RichText::new(format!(
+                        "{}: {}",
+                        self.i18n.text("rust.browser.public_certificate"),
+                        path.display()
+                    ))
+                    .small()
+                    .monospace()
+                    .color(palette.text_muted),
+                );
             }
-        } else if ui.button(self.i18n.text("rust.connection.stop")).clicked() {
-            self.stop_connection();
-        }
-        ui.separator();
-        ui.label(if self.unity {"Unity WebGL hooks and communicator are validated on controlled fixtures; official client sessions still need regression testing."}else{"Nitro transport and beta-29 hotel adapters are implemented with finite fixture tests. Real hotel sessions and Chrome TLS emulation still need validation and work."});
+
+            ui.add_space(6.0);
+            let sep = ui.available_rect_before_wrap();
+            ui.painter().line_segment(
+                [
+                    egui::pos2(sep.left(), sep.top()),
+                    egui::pos2(sep.right(), sep.top()),
+                ],
+                egui::Stroke::new(1.0_f32, palette.divider),
+            );
+            ui.add_space(6.0);
+
+            if self.unity {
+                egui::CollapsingHeader::new(self.i18n.text("rust.connection.options"))
+                    .id_salt("unity-advanced-options")
+                    .show(ui, |ui| {
+                        ui.label(self.i18n.text("rust.browser.unity_identifiers"));
+                        ui.add_enabled(
+                            idle,
+                            egui::TextEdit::singleline(&mut self.packet_database)
+                                .desired_width((avail_w - 60.0).max(240.0)),
+                        );
+                        ui.label(
+                            egui::RichText::new(self.i18n.text("rust.browser.unity_hint"))
+                                .small()
+                                .color(palette.text_muted),
+                        );
+                        self.browser_socks_options(ui, "unity-socks-options");
+                        ui.label(
+                            egui::RichText::new(self.i18n.text("rust.browser.manual_proxy_hint"))
+                                .small()
+                                .color(palette.text_muted),
+                        );
+                    });
+            } else if self.classic_js {
+                egui::CollapsingHeader::new(self.i18n.text("rust.connection.options"))
+                    .id_salt("classic-js-advanced-options")
+                    .show(ui, |ui| {
+                        ui.label(self.i18n.text("rust.connection.packet_identifiers"));
+                        ui.add_enabled(
+                            idle,
+                            egui::TextEdit::singleline(&mut self.packet_database)
+                                .desired_width((avail_w - 60.0).max(240.0)),
+                        );
+                        self.browser_socks_options(ui, "classic-js-socks-options");
+                        ui.label(
+                            egui::RichText::new(self.i18n.text("rust.browser.manual_proxy_hint"))
+                                .small()
+                                .color(palette.text_muted),
+                        );
+                    });
+            } else {
+                egui::CollapsingHeader::new(self.i18n.text("rust.browser.nitro_options")).show(
+                    ui,
+                    |ui| {
+                        ui.label(self.i18n.text("rust.connection.packet_identifiers"));
+                        ui.add(
+                            egui::TextEdit::singleline(&mut self.packet_database)
+                                .desired_width((avail_w - 60.0).max(240.0)),
+                        );
+                        ui.label(
+                            egui::RichText::new(self.i18n.text("rust.browser.websocket_hint"))
+                                .small()
+                                .color(palette.text_muted),
+                        );
+                        ui.add(
+                            egui::TextEdit::multiline(&mut self.nitro_urls)
+                                .desired_rows(3)
+                                .desired_width((avail_w - 60.0).max(240.0)),
+                        );
+                        ui.label(self.i18n.text("rust.browser.city_keys"));
+                        ui.add(
+                            egui::TextEdit::singleline(&mut self.city_key_path)
+                                .desired_width((avail_w - 60.0).max(240.0)),
+                        );
+                        ui.add_enabled(
+                            idle,
+                            egui::Checkbox::new(
+                                &mut self.allow_city_helper,
+                                self.i18n.text("rust.browser.city_helper"),
+                            ),
+                        );
+                        self.browser_socks_options(ui, "nitro-socks-options");
+                        ui.label(
+                            egui::RichText::new(self.i18n.text("rust.browser.manual_proxy_hint"))
+                                .small()
+                                .color(palette.text_muted),
+                        );
+                    },
+                );
+                ui.add_space(4.0);
+                ui.horizontal(|ui| {
+                    if ui
+                        .add_enabled(
+                            idle && self.packet_download.is_none(),
+                            egui::Button::new(
+                                self.i18n.text("rust.browser.load_nitro_identifiers"),
+                            ),
+                        )
+                        .clicked()
+                    {
+                        let socks = match configured_socks(
+                            self.socks_enabled,
+                            &self.socks_proxy,
+                            &self.socks_user,
+                            &self.socks_password,
+                        ) {
+                            Ok(socks) => socks,
+                            Err(error) => {
+                                self.status = error.to_string();
+                                return;
+                            }
+                        };
+                        let (send, receive) = std::sync::mpsc::channel();
+                        self.packet_download = Some(receive);
+                        self.status = self.i18n.text("rust.connection.loading_identifiers");
+                        std::thread::spawn(move || {
+                            let _ = send.send(fetch_nitro_metadata(socks));
+                        });
+                    }
+                    ui.label(
+                        egui::RichText::new(format!(
+                            "{} {}",
+                            self.packet_info.entries().len(),
+                            self.i18n.text("rust.connection.identifier_count")
+                        ))
+                        .small()
+                        .color(palette.text_muted),
+                    );
+                });
+            }
+        });
     }
     fn logger(&mut self, ui: &mut egui::Ui) {
         // Exact UiLogger.fxml keyboard accelerators: Ctrl+I, Ctrl+O, Ctrl+L, Ctrl+E
@@ -7268,9 +7365,9 @@ impl Desktop {
         let mut templates_changed = false;
         let palette = self.theme.palette_with_accent(self.custom_accent);
         let avail_w = ui.available_width().max(580.0);
-        let table_h = (ui.available_height() - 130.0).clamp(96.0, 380.0);
+        let table_h = (ui.available_height() - 140.0).max(120.0);
 
-        // Exact Scheduler.fxml top table: Index (10%) | Packet (39%) | Interval (16%) | Destination (18%) | Edit (15%)
+        // Scheduler table: Index | Packet | Interval | Destination | Edit
         let mut remove = None;
         let mut pause_change = None;
         let mut edit_active = None;
@@ -7278,22 +7375,31 @@ impl Desktop {
             let box_w = (avail_w - 2.0).max(560.0);
             ui.set_width(box_w);
             let inner_w = (box_w - 2.0).max(540.0);
-            let col_idx = (inner_w * 0.10).floor();
-            let col_pkt = (inner_w * 0.39).floor();
+            let col_idx = (inner_w * 0.09).floor();
+            let col_pkt = (inner_w * 0.40).floor();
             let col_int = (inner_w * 0.16).floor();
             let col_dst = (inner_w * 0.18).floor();
-            let col_edt = (inner_w - col_idx - col_pkt - col_int - col_dst).max(80.0);
+            let col_edt = (inner_w - col_idx - col_pkt - col_int - col_dst).max(88.0);
             let col_xs = [
                 col_idx,
                 col_idx + col_pkt,
                 col_idx + col_pkt + col_int,
                 col_idx + col_pkt + col_int + col_dst,
             ];
-            let grid_stroke = egui::Stroke::new(1.0_f32, palette.table_grid_line);
+            let grid_stroke = egui::Stroke::new(1.0_f32, palette.divider);
+            let col_stroke = egui::Stroke::new(
+                1.0_f32,
+                egui::Color32::from_rgba_unmultiplied(
+                    palette.divider.r(),
+                    palette.divider.g(),
+                    palette.divider.b(),
+                    110,
+                ),
+            );
 
             let header_resp = egui::Frame::none()
                 .fill(palette.table_header_bg)
-                .inner_margin(egui::Margin::symmetric(0.0, 5.0))
+                .inner_margin(egui::Margin::symmetric(0.0, 6.0))
                 .show(ui, |ui| {
                     ui.horizontal(|ui| {
                         ui.spacing_mut().item_spacing.x = 0.0;
@@ -7305,13 +7411,15 @@ impl Desktop {
                             (col_edt, "tab.scheduler.table.edit"),
                         ] {
                             ui.allocate_ui_with_layout(
-                                egui::vec2(w, 18.0),
+                                egui::vec2(w, 20.0),
                                 egui::Layout::centered_and_justified(egui::Direction::LeftToRight),
                                 |ui| {
                                     ui.set_min_width(w);
                                     ui.set_max_width(w);
                                     ui.label(
                                         egui::RichText::new(self.i18n.text(key))
+                                            .size(11.5)
+                                            .strong()
                                             .color(palette.table_header_text),
                                     );
                                 },
@@ -7326,7 +7434,7 @@ impl Desktop {
                         egui::pos2(hrect.left() + dx, hrect.top()),
                         egui::pos2(hrect.left() + dx, hrect.bottom()),
                     ],
-                    grid_stroke,
+                    col_stroke,
                 );
             }
             ui.painter()
@@ -7985,31 +8093,31 @@ impl Desktop {
         }
     }
     fn extra(&mut self, ui: &mut egui::Ui) {
+        let palette = self.theme.palette_with_accent(self.custom_accent);
         let avail_w = ui.available_width().max(580.0);
+        let gap = 12.0;
         let left_w = (avail_w * 0.50).floor();
-        let right_w = (avail_w - left_w - 14.0).max(250.0);
-        let notepad_h = (ui.available_height() - 72.0).clamp(140.0, 380.0);
+        let right_w = (avail_w - left_w - gap).max(260.0);
+        let notepad_h = (ui.available_height() - 104.0).clamp(160.0, 440.0);
 
-        // Exact Extra.fxml 2-column split:
-        // Left: Notepad + bottom row (Always on top + Troubleshooting link)
-        // Right: Developer mode (bold), Staff permissions, G-Python, Advanced + bordered SOCKS/decrypt/debug box
         ui.horizontal_top(|ui| {
-            ui.allocate_ui_with_layout(
-                egui::vec2(left_w, notepad_h + 52.0),
-                egui::Layout::top_down(egui::Align::Min),
-                |ui| {
-                    ui.label(format!("{}:", self.i18n.text("tab.extra.notepad")));
-                    ui.add_space(3.0);
+            ui.spacing_mut().item_spacing.x = gap;
+            ui.vertical(|ui| {
+                ui.set_width(left_w);
+                group_box(ui, self.theme, egui::Margin::symmetric(12.0, 10.0), |ui| {
+                    ui.set_width((left_w - 26.0).max(220.0));
+                    section_heading(ui, &self.i18n.text("tab.extra.notepad"), palette);
+                    ui.add_space(5.0);
                     egui::ScrollArea::vertical()
                         .id_salt("extra_notepad_scroll")
                         .max_height(notepad_h)
                         .show(ui, |ui| {
                             ui.add_sized(
-                                egui::vec2(left_w - 4.0, notepad_h),
+                                egui::vec2((left_w - 30.0).max(210.0), notepad_h),
                                 egui::TextEdit::multiline(&mut self.notepad),
                             );
                         });
-                    ui.add_space(6.0);
+                    ui.add_space(8.0);
                     ui.horizontal(|ui| {
                         if ui
                             .checkbox(
@@ -8034,16 +8142,15 @@ impl Desktop {
                             );
                         });
                     });
-                },
-            );
+                });
+            });
 
-            ui.add_space(12.0);
-
-            ui.allocate_ui_with_layout(
-                egui::vec2(right_w, notepad_h + 52.0),
-                egui::Layout::top_down(egui::Align::Min),
-                |ui| {
-                    ui.add_space(4.0);
+            ui.vertical(|ui| {
+                ui.set_width(right_w);
+                group_box(ui, self.theme, egui::Margin::symmetric(12.0, 10.0), |ui| {
+                    ui.set_width((right_w - 26.0).max(220.0));
+                    section_heading(ui, &self.i18n.text("tab.extra"), palette);
+                    ui.add_space(5.0);
                     self.developer_mode_control(ui);
                     ui.add_space(4.0);
                     if ui
@@ -8061,7 +8168,16 @@ impl Desktop {
                         &mut self.python_enabled,
                         self.i18n.text("tab.extra.options.pythonscripting"),
                     );
-                    ui.add_space(4.0);
+                    ui.add_space(8.0);
+                    let sep = ui.available_rect_before_wrap();
+                    ui.painter().line_segment(
+                        [
+                            egui::pos2(sep.left(), sep.top()),
+                            egui::pos2(sep.right(), sep.top()),
+                        ],
+                        egui::Stroke::new(1.0_f32, palette.divider),
+                    );
+                    ui.add_space(8.0);
                     if ui
                         .checkbox(
                             &mut self.advanced_options,
@@ -8078,8 +8194,7 @@ impl Desktop {
                     }
                     ui.add_space(4.0);
                     ui.add_enabled_ui(self.advanced_options, |ui| {
-                        group_box(ui, self.theme, egui::Margin::symmetric(8.0, 6.0), |ui| {
-                            ui.set_width((right_w - 18.0).max(220.0));
+                        ui.indent("extra-advanced-indent", |ui| {
                             ui.checkbox(
                                 &mut self.socks_enabled,
                                 self.i18n.text("tab.extra.options.advanced.socks"),
@@ -8093,14 +8208,15 @@ impl Desktop {
                                     ui.add(
                                         egui::TextEdit::singleline(&mut self.socks_proxy)
                                             .hint_text("ip:port")
-                                            .desired_width((right_w - 102.0).max(120.0)),
+                                            .desired_width((right_w - 134.0).max(120.0)),
                                     );
                                 });
                                 ui.horizontal(|ui| {
+                                    let half_w = ((right_w - 64.0) * 0.5).max(80.0);
                                     ui.add(
                                         egui::TextEdit::singleline(&mut self.socks_user)
                                             .hint_text(self.i18n.text("rust.connection.socks_user"))
-                                            .desired_width(((right_w - 36.0) * 0.5).max(80.0)),
+                                            .desired_width(half_w),
                                     );
                                     ui.add(
                                         egui::TextEdit::singleline(&mut self.socks_password)
@@ -8108,11 +8224,11 @@ impl Desktop {
                                             .hint_text(
                                                 self.i18n.text("rust.connection.socks_password"),
                                             )
-                                            .desired_width(((right_w - 36.0) * 0.5).max(80.0)),
+                                            .desired_width(half_w),
                                     );
                                 });
                             });
-                            ui.add_space(2.0);
+                            ui.add_space(4.0);
                             ui.add_enabled(
                                 self.relay.is_none() && self.attachment_pending.is_none(),
                                 egui::Checkbox::new(
@@ -8127,26 +8243,26 @@ impl Desktop {
                             );
                         });
                     });
-                },
-            );
+                });
+            });
         });
     }
     fn tools(&mut self, ui: &mut egui::Ui) {
         let avail_w = ui.available_width().max(580.0);
         let palette = self.theme.palette_with_accent(self.custom_accent);
 
-        // Exact Tools.fxml Section 1: Encoding/Decoding
-        ui.label(
-            egui::RichText::new(format!(
-                "{}/{}",
+        // Section 1: Encoding / Decoding
+        section_heading(
+            ui,
+            &format!(
+                "{} / {}",
                 self.i18n.text("tab.tools.encoding"),
                 self.i18n.text("tab.tools.decoding")
-            ))
-            .italics()
-            .color(palette.text_muted),
+            ),
+            palette,
         );
-        ui.add_space(3.0);
-        group_box(ui, self.theme, egui::Margin::symmetric(10.0, 8.0), |ui| {
+        ui.add_space(4.0);
+        group_box(ui, self.theme, egui::Margin::symmetric(12.0, 10.0), |ui| {
             ui.set_width((avail_w - 22.0).max(540.0));
             let field_w = ((avail_w - 280.0) * 0.5).max(115.0);
             egui::Grid::new("tools-enc-dec-grid")
@@ -8238,18 +8354,18 @@ impl Desktop {
 
         ui.add_space(10.0);
 
-        // Exact Tools.fxml Section 2: Packet <-> Expression side-by-side
-        ui.label(
-            egui::RichText::new(format!(
-                "{} <-> {}",
+        // Section 2: Packet / Expression side-by-side
+        section_heading(
+            ui,
+            &format!(
+                "{} / {}",
                 self.i18n.text("tab.tools.packet"),
                 self.i18n.text("tab.tools.expression")
-            ))
-            .italics()
-            .color(palette.text_muted),
+            ),
+            palette,
         );
-        ui.add_space(3.0);
-        group_box(ui, self.theme, egui::Margin::symmetric(8.0, 8.0), |ui| {
+        ui.add_space(4.0);
+        group_box(ui, self.theme, egui::Margin::symmetric(12.0, 10.0), |ui| {
             ui.set_width((avail_w - 18.0).max(540.0));
             let area_h = 84.0;
             let arrow_w = 72.0;
@@ -8501,7 +8617,7 @@ impl eframe::App for Desktop {
                 }
             }
         }
-        ctx.set_visuals(self.theme.visuals_with_accent(self.custom_accent));
+        apply_app_style(ctx, self.theme, self.custom_accent);
         self.poll();
         if self.update_close_requested {
             ctx.send_viewport_cmd(egui::ViewportCommand::Close);
@@ -8509,7 +8625,7 @@ impl eframe::App for Desktop {
         }
         let palette = self.theme.palette_with_accent(self.custom_accent);
         let desired_title = format!(
-            "{} 1.5.4-beta-29 (G-Earth-Rust · {})",
+            "{} 1.5.4-beta-29 (G-Earth-Rust {})",
             self.theme.title(),
             gearth_rust::update_checker::current_build_tag()
         );
@@ -8522,8 +8638,8 @@ impl eframe::App for Desktop {
                 egui::Frame::none()
                     .fill(palette.titlebar_bg)
                     .inner_margin(egui::Margin {
-                        left: 8.0,
-                        right: 8.0,
+                        left: 12.0,
+                        right: 12.0,
                         top: 6.0,
                         bottom: 0.0,
                     }),
@@ -8793,7 +8909,7 @@ impl eframe::App for Desktop {
                                         .sense(egui::Sense::click()),
                                 )
                                 .on_hover_cursor(egui::CursorIcon::PointingHand)
-                                .on_hover_text("Fluxer Community — https://fluxer.gg/OqH9tI3d");
+                                .on_hover_text("Fluxer Community (https://fluxer.gg/OqH9tI3d)");
                             if fluxer_resp.clicked() {
                                 ui.ctx()
                                     .open_url(egui::OpenUrl::new_tab("https://fluxer.gg/OqH9tI3d"));
@@ -8805,9 +8921,9 @@ impl eframe::App for Desktop {
                                 if vector_text_button(
                                     ui,
                                     VectorIcon::UpdateArrow,
-                                    egui::Color32::from_rgb(210, 120, 15),
+                                    palette.warning_accent,
                                     &info.latest_version,
-                                    Some(egui::Color32::from_rgb(210, 120, 15)),
+                                    Some(palette.warning_accent),
                                     None,
                                     true,
                                 )
@@ -8823,13 +8939,13 @@ impl eframe::App for Desktop {
                 let bottom_rect = ui.available_rect_before_wrap();
                 ui.painter().line_segment(
                     [
-                        egui::pos2(bottom_rect.left() - 8.0, bottom_rect.top()),
-                        egui::pos2(bottom_rect.right() + 8.0, bottom_rect.top()),
+                        egui::pos2(bottom_rect.left() - 12.0, bottom_rect.top()),
+                        egui::pos2(bottom_rect.right() + 12.0, bottom_rect.top()),
                     ],
                     egui::Stroke::new(1.0_f32, palette.tab_active_border),
                 );
                 if let Some(active_rect) = active_tab_rect {
-                    // Seamlessly merge active Bootstrap tab into content pane
+                    // Seamlessly merge active tab into content pane
                     ui.painter().line_segment(
                         [
                             egui::pos2(active_rect.left() + 1.0, bottom_rect.top()),
@@ -8844,10 +8960,17 @@ impl eframe::App for Desktop {
             .frame(
                 egui::Frame::none()
                     .fill(palette.titlebar_bg)
-                    .stroke(egui::Stroke::new(1.0_f32, palette.tab_active_border))
-                    .inner_margin(egui::Margin::symmetric(8.0, 2.0)),
+                    .inner_margin(egui::Margin::symmetric(12.0, 5.0)),
             )
             .show(ctx, |ui| {
+                let top_rect = ui.max_rect();
+                ui.painter().line_segment(
+                    [
+                        egui::pos2(top_rect.left() - 12.0, top_rect.top() - 5.0),
+                        egui::pos2(top_rect.right() + 12.0, top_rect.top() - 5.0),
+                    ],
+                    egui::Stroke::new(1.0_f32, palette.tab_active_border),
+                );
                 ui.horizontal(|ui| {
                     if let Some(guard) = &self.proxy_guard {
                         let dark = ui.visuals().dark_mode;
@@ -8895,7 +9018,7 @@ impl eframe::App for Desktop {
                     ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
                         ui.small(
                             egui::RichText::new(format!(
-                                "{} observed · {} retained",
+                                "{} observed / {} retained",
                                 self.total,
                                 self.logs.len()
                             ))
@@ -8964,204 +9087,273 @@ impl eframe::App for Desktop {
                         egui::ScrollArea::vertical()
                             .id_salt("info_panel")
                             .show(ui, |ui| {
-                                // Exact Info.fxml 2-column layout: large theme logo left, version/credits/links right
                                 let logo_tex = self
                                     .logos
                                     .as_ref()
                                     .and_then(|l| l.large(self.theme))
                                     .cloned();
-                                ui.horizontal_top(|ui| {
-                                    ui.allocate_ui_with_layout(
-                                        egui::vec2(204.0, 224.0),
-                                        egui::Layout::centered_and_justified(
-                                            egui::Direction::TopDown,
-                                        ),
-                                        |ui| {
-                                            if let Some(tex) = &logo_tex {
-                                                ui.add(egui::Image::new((
-                                                    tex.id(),
-                                                    egui::vec2(192.0, 192.0),
-                                                )));
-                                            }
-                                        },
-                                    );
-                                    ui.add_space(12.0);
-                                    ui.vertical(|ui| {
-                                        ui.horizontal(|ui| {
-                                            ui.label(
-                                                egui::RichText::new(format!(
-                                                    "{} 1.5.4-beta-29",
-                                                    self.theme.title()
-                                                ))
-                                                .size(18.0)
-                                                .strong(),
-                                            );
-                                            ui.with_layout(
-                                                egui::Layout::right_to_left(egui::Align::Center),
+                                let card_w = (ui.available_width() - 26.0).max(520.0);
+                                group_box(
+                                    ui,
+                                    self.theme,
+                                    egui::Margin::symmetric(16.0, 16.0),
+                                    |ui| {
+                                        ui.set_width(card_w);
+                                        ui.horizontal_top(|ui| {
+                                            ui.allocate_ui_with_layout(
+                                                egui::vec2(176.0, 184.0),
+                                                egui::Layout::centered_and_justified(
+                                                    egui::Direction::TopDown,
+                                                ),
                                                 |ui| {
-                                                    if ui
-                                                        .button(self.i18n.text("tab.info.donate"))
-                                                        .clicked()
-                                                    {
-                                                        self.donate_dialog_open = true;
-                                                    }
-                                                    let checking = self.update_task.is_some()
-                                                        || self.update_apply_task.is_some();
-                                                    if ui
-                                                        .add_enabled(
-                                                            !checking,
-                                                            egui::Button::new(
-                                                                self.i18n.text(
-                                                                    "rust.info.check_updates",
-                                                                ),
-                                                            ),
-                                                        )
-                                                        .clicked()
-                                                    {
-                                                        self.start_update_check();
+                                                    if let Some(tex) = &logo_tex {
+                                                        ui.add(egui::Image::new((
+                                                            tex.id(),
+                                                            egui::vec2(160.0, 160.0),
+                                                        )));
                                                     }
                                                 },
                                             );
-                                        });
-                                        ui.add_space(2.0);
-                                        ui.label(
-                                            egui::RichText::new(
-                                                self.i18n.text("tab.info.description"),
-                                            )
-                                            .color(palette.text_muted),
-                                        );
-                                        if ui
-                                            .checkbox(
-                                                &mut self.auto_update,
-                                                self.i18n.text("rust.info.auto_update"),
-                                            )
-                                            .changed()
-                                        {
-                                            self.save_settings();
-                                        }
-                                        if self.update_apply_task.is_some() {
-                                            ui.colored_label(
-                                                egui::Color32::from_rgb(210, 120, 15),
-                                                self.i18n.text("rust.info.updating"),
-                                            );
-                                        } else if self.update_task.is_some() {
-                                            ui.small(self.i18n.text("rust.info.checking_updates"));
-                                        } else if let Some(result) = self.update_result.clone() {
-                                            match result {
-                                                Ok(info) if info.outdated => {
-                                                    ui.horizontal_wrapped(|ui| {
-                                                        ui.colored_label(
-                                                            egui::Color32::from_rgb(210, 120, 15),
-                                                            format!(
-                                                                "{} ({})",
-                                                                self.i18n
-                                                                    .text("alert.outdated.title"),
-                                                                info.latest_version
-                                                            ),
-                                                        );
-                                                        let can_apply = info
-                                                            .checksums_url
-                                                            .is_some()
-                                                            && (info.asset_download_url.is_some()
-                                                                || info
-                                                                    .setup_download_url
-                                                                    .is_some());
-                                                        if can_apply
-                                                            && ui
+                                            ui.add_space(16.0);
+                                            ui.vertical(|ui| {
+                                                ui.horizontal(|ui| {
+                                                    ui.label(
+                                                        egui::RichText::new(format!(
+                                                            "{} 1.5.4-beta-29",
+                                                            self.theme.title()
+                                                        ))
+                                                        .size(18.0)
+                                                        .strong(),
+                                                    );
+                                                    ui.with_layout(
+                                                        egui::Layout::right_to_left(
+                                                            egui::Align::Center,
+                                                        ),
+                                                        |ui| {
+                                                            if ui
                                                                 .button(
-                                                                    self.i18n.text(
-                                                                        "rust.info.update_now",
-                                                                    ),
+                                                                    self.i18n
+                                                                        .text("tab.info.donate"),
                                                                 )
                                                                 .clicked()
-                                                        {
-                                                            self.start_update_apply(info.clone());
-                                                        }
-                                                        ui.hyperlink_to(
-                                                            self.i18n.text(
-                                                                "alert.outdated.content.update",
-                                                            ),
-                                                            &info.release_url,
-                                                        );
-                                                    });
-                                                }
-                                                Ok(info) => {
-                                                    ui.small(format!(
-                                                        "{} ({})",
-                                                        self.i18n.text("rust.info.up_to_date"),
-                                                        info.latest_version
-                                                    ));
-                                                }
-                                                Err(error) => {
-                                                    ui.small(error);
-                                                }
-                                            }
-                                        }
-                                        if let Some(error) = &self.update_apply_error {
-                                            ui.colored_label(
-                                                egui::Color32::from_rgb(0xc9, 0x30, 0x2c),
-                                                error,
-                                            );
-                                        }
-                                        ui.add_space(6.0);
-                                        ui.horizontal(|ui| {
-                                    ui.strong(format!("{}:", self.i18n.text("tab.info.createdby")));
-                                    ui.label("sirjonasxx  ·  Rust port: 1desirable1337 / Tear1338");
-                                });
-                                        ui.add_space(6.0);
-                                        ui.vertical(|ui| {
-                                            ui.strong(format!(
-                                                "{}:",
-                                                self.i18n.text("tab.info.links")
-                                            ));
-                                            ui.hyperlink_to(
-                                                "Github - G-Earth",
-                                                "https://github.com/G-Realm/G-Earth",
-                                            );
-                                            ui.hyperlink_to(
-                                                "Github - G-Earth-Rust",
-                                                "https://github.com/Tear1338/G-Earth-Rust",
-                                            );
-                                            ui.horizontal(|ui| {
-                                                ui.spacing_mut().item_spacing.x = 5.0;
-                                                if let Some(tex) = self
-                                                    .logos
-                                                    .as_ref()
-                                                    .and_then(|l| l.fluxer.as_ref())
+                                                            {
+                                                                self.donate_dialog_open = true;
+                                                            }
+                                                            let checking =
+                                                                self.update_task.is_some()
+                                                                    || self
+                                                                        .update_apply_task
+                                                                        .is_some();
+                                                            if primary_button(
+                                                                ui,
+                                                                &self.i18n.text(
+                                                                    "rust.info.check_updates",
+                                                                ),
+                                                                palette,
+                                                                egui::vec2(0.0, 26.0),
+                                                                !checking,
+                                                            )
+                                                            .clicked()
+                                                            {
+                                                                self.start_update_check();
+                                                            }
+                                                        },
+                                                    );
+                                                });
+                                                ui.add_space(2.0);
+                                                ui.label(
+                                                    egui::RichText::new(
+                                                        self.i18n.text("tab.info.description"),
+                                                    )
+                                                    .color(palette.text_muted),
+                                                );
+                                                ui.add_space(6.0);
+                                                if ui
+                                                    .checkbox(
+                                                        &mut self.auto_update,
+                                                        self.i18n.text("rust.info.auto_update"),
+                                                    )
+                                                    .changed()
                                                 {
-                                                    let img_resp = ui
-                                                        .add(
-                                                            egui::Image::new((
-                                                                tex.id(),
-                                                                egui::vec2(16.0, 16.0),
-                                                            ))
-                                                            .rounding(egui::Rounding::same(3.0))
-                                                            .sense(egui::Sense::click()),
+                                                    self.save_settings();
+                                                }
+                                                if self.update_apply_task.is_some() {
+                                                    ui.colored_label(
+                                                        palette.warning_accent,
+                                                        self.i18n.text("rust.info.updating"),
+                                                    );
+                                                } else if self.update_task.is_some() {
+                                                    ui.label(
+                                                        egui::RichText::new(
+                                                            self.i18n
+                                                                .text("rust.info.checking_updates"),
                                                         )
-                                                        .on_hover_cursor(
-                                                            egui::CursorIcon::PointingHand,
-                                                        )
-                                                        .on_hover_text(
-                                                            "https://fluxer.gg/OqH9tI3d",
-                                                        );
-                                                    if img_resp.clicked() {
-                                                        ui.ctx().open_url(egui::OpenUrl::new_tab(
-                                                            "https://fluxer.gg/OqH9tI3d",
-                                                        ));
+                                                        .small()
+                                                        .color(palette.text_muted),
+                                                    );
+                                                } else if let Some(result) =
+                                                    self.update_result.clone()
+                                                {
+                                                    match result {
+                                                        Ok(info) if info.outdated => {
+                                                            ui.horizontal_wrapped(|ui| {
+                                                                ui.colored_label(
+                                                                    palette.warning_accent,
+                                                                    format!(
+                                                                        "{} ({})",
+                                                                        self.i18n.text(
+                                                                            "alert.outdated.title"
+                                                                        ),
+                                                                        info.latest_version
+                                                                    ),
+                                                                );
+                                                                let can_apply = info
+                                                                    .checksums_url
+                                                                    .is_some()
+                                                                    && (info
+                                                                        .asset_download_url
+                                                                        .is_some()
+                                                                        || info
+                                                                            .setup_download_url
+                                                                            .is_some());
+                                                                if can_apply
+                                                                    && primary_button(
+                                                                        ui,
+                                                                        &self.i18n.text(
+                                                                            "rust.info.update_now",
+                                                                        ),
+                                                                        palette,
+                                                                        egui::vec2(0.0, 24.0),
+                                                                        true,
+                                                                    )
+                                                                    .clicked()
+                                                                {
+                                                                    self.start_update_apply(
+                                                                        info.clone(),
+                                                                    );
+                                                                }
+                                                                ui.hyperlink_to(
+                                                                    self.i18n.text(
+                                                                        "alert.outdated.content.update",
+                                                                    ),
+                                                                    &info.release_url,
+                                                                );
+                                                            });
+                                                        }
+                                                        Ok(info) => {
+                                                            ui.label(
+                                                                egui::RichText::new(format!(
+                                                                    "{} ({})",
+                                                                    self.i18n
+                                                                        .text("rust.info.up_to_date"),
+                                                                    info.latest_version
+                                                                ))
+                                                                .small()
+                                                                .color(palette.success_accent),
+                                                            );
+                                                        }
+                                                        Err(error) => {
+                                                            ui.label(
+                                                                egui::RichText::new(error)
+                                                                    .small()
+                                                                    .color(palette.danger_accent),
+                                                            );
+                                                        }
                                                     }
                                                 }
-                                                ui.hyperlink_to(
-                                                    "Fluxer - Community",
-                                                    "https://fluxer.gg/OqH9tI3d",
+                                                if let Some(error) = &self.update_apply_error {
+                                                    ui.colored_label(palette.danger_accent, error);
+                                                }
+                                                ui.add_space(10.0);
+                                                let sep = ui.available_rect_before_wrap();
+                                                ui.painter().line_segment(
+                                                    [
+                                                        egui::pos2(sep.left(), sep.top()),
+                                                        egui::pos2(sep.right(), sep.top()),
+                                                    ],
+                                                    egui::Stroke::new(1.0_f32, palette.divider),
                                                 );
+                                                ui.add_space(8.0);
+                                                ui.horizontal_wrapped(|ui| {
+                                                    section_heading(
+                                                        ui,
+                                                        &format!(
+                                                            "{}:",
+                                                            self.i18n.text("tab.info.createdby")
+                                                        ),
+                                                        palette,
+                                                    );
+                                                    ui.label(
+                                                        "sirjonasxx / Rust port by 1desirable1337 and Tear1338",
+                                                    );
+                                                });
+                                                ui.add_space(8.0);
+                                                section_heading(
+                                                    ui,
+                                                    &format!(
+                                                        "{}:",
+                                                        self.i18n.text("tab.info.links")
+                                                    ),
+                                                    palette,
+                                                );
+                                                ui.add_space(4.0);
+                                                ui.horizontal_wrapped(|ui| {
+                                                    ui.spacing_mut().item_spacing =
+                                                        egui::vec2(14.0, 6.0);
+                                                    ui.hyperlink_to(
+                                                        "GitHub: G-Earth",
+                                                        "https://github.com/G-Realm/G-Earth",
+                                                    );
+                                                    ui.hyperlink_to(
+                                                        "GitHub: G-Earth-Rust",
+                                                        "https://github.com/Tear1338/G-Earth-Rust",
+                                                    );
+                                                    ui.hyperlink_to(
+                                                        "G-ExtensionStore",
+                                                        "https://github.com/Tear1338/G-ExtensionStore",
+                                                    );
+                                                    ui.horizontal(|ui| {
+                                                        ui.spacing_mut().item_spacing.x = 5.0;
+                                                        if let Some(tex) = self
+                                                            .logos
+                                                            .as_ref()
+                                                            .and_then(|l| l.fluxer.as_ref())
+                                                        {
+                                                            let img_resp = ui
+                                                                .add(
+                                                                    egui::Image::new((
+                                                                        tex.id(),
+                                                                        egui::vec2(16.0, 16.0),
+                                                                    ))
+                                                                    .rounding(egui::Rounding::same(
+                                                                        3.0,
+                                                                    ))
+                                                                    .sense(egui::Sense::click()),
+                                                                )
+                                                                .on_hover_cursor(
+                                                                    egui::CursorIcon::PointingHand,
+                                                                )
+                                                                .on_hover_text(
+                                                                    "https://fluxer.gg/OqH9tI3d",
+                                                                );
+                                                            if img_resp.clicked() {
+                                                                ui.ctx().open_url(
+                                                                    egui::OpenUrl::new_tab(
+                                                                        "https://fluxer.gg/OqH9tI3d",
+                                                                    ),
+                                                                );
+                                                            }
+                                                        }
+                                                        ui.hyperlink_to(
+                                                            "Fluxer Community",
+                                                            "https://fluxer.gg/OqH9tI3d",
+                                                        );
+                                                    });
+                                                });
                                             });
-                                            ui.hyperlink_to(
-                                                "G-ExtensionStore",
-                                                "https://github.com/Tear1338/G-ExtensionStore",
-                                            );
                                         });
-                                    });
-                                });
+                                    },
+                                );
                             });
                     }
                 }
@@ -9169,24 +9361,25 @@ impl eframe::App for Desktop {
         // Independent native OS windows matching beta-29 separate windows
         if self.ext_store_open {
             let mut open = true;
-            let theme_visuals = self.theme.visuals_with_accent(self.custom_accent);
+            let theme = self.theme;
+            let custom_accent = self.custom_accent;
             ctx.show_viewport_immediate(
                 egui::ViewportId::from_hash_of("extension_store_window"),
                 with_gearth_icon(
                     egui::ViewportBuilder::default()
                         .with_title("G-ExtensionStore")
-                        .with_inner_size([680.0, 680.0])
-                        .with_min_inner_size([520.0, 460.0]),
+                        .with_inner_size([760.0, 680.0])
+                        .with_min_inner_size([560.0, 460.0]),
                 ),
                 |store_ctx, class| {
-                    store_ctx.set_visuals(theme_visuals.clone());
+                    apply_app_style(store_ctx, theme, custom_accent);
                     if class == egui::ViewportClass::Embedded {
                         egui::Window::new("G-ExtensionStore")
                             .id(egui::Id::new("floating_extension_store"))
                             .open(&mut open)
                             .resizable(true)
-                            .default_size([560.0, 560.0])
-                            .min_size([480.0, 420.0])
+                            .default_size([640.0, 580.0])
+                            .min_size([520.0, 420.0])
                             .frame(
                                 egui::Frame::window(&store_ctx.style())
                                     .inner_margin(egui::Margin::same(0.0)),
@@ -9194,6 +9387,7 @@ impl eframe::App for Desktop {
                             .show(store_ctx, |ui| {
                                 self.store.show(
                                     ui,
+                                    palette,
                                     self.extension_host.as_ref(),
                                     Path::new(&self.extension_runtime),
                                     &self.i18n,
@@ -9210,6 +9404,7 @@ impl eframe::App for Desktop {
                             .show(store_ctx, |ui| {
                                 self.store.show(
                                     ui,
+                                    palette,
                                     self.extension_host.as_ref(),
                                     Path::new(&self.extension_runtime),
                                     &self.i18n,
@@ -9230,17 +9425,18 @@ impl eframe::App for Desktop {
             let title = self
                 .i18n
                 .text("tab.extensions.button.pythonshell.windowtitle");
-            let theme_visuals = self.theme.visuals_with_accent(self.custom_accent);
+            let theme = self.theme;
+            let custom_accent = self.custom_accent;
             ctx.show_viewport_immediate(
                 egui::ViewportId::from_hash_of("gpython_shell_window"),
                 with_gearth_icon(
                     egui::ViewportBuilder::default()
                         .with_title(&title)
-                        .with_inner_size([580.0, 360.0])
-                        .with_min_inner_size([420.0, 260.0]),
+                        .with_inner_size([620.0, 380.0])
+                        .with_min_inner_size([440.0, 260.0]),
                 ),
                 |py_ctx, class| {
-                    py_ctx.set_visuals(theme_visuals.clone());
+                    apply_app_style(py_ctx, theme, custom_accent);
                     if class == egui::ViewportClass::Embedded {
                         egui::Window::new(&title)
                             .id(egui::Id::new("floating_gpython_shell"))
@@ -9284,17 +9480,18 @@ impl eframe::App for Desktop {
             let mut open = true;
             let title = self.i18n.text("tab.extensions.button.logs.windowtitle");
             let dark = ui_is_dark(self.theme);
-            let theme_visuals = self.theme.visuals_with_accent(self.custom_accent);
+            let theme = self.theme;
+            let custom_accent = self.custom_accent;
             ctx.show_viewport_immediate(
                 egui::ViewportId::from_hash_of("extension_console_window"),
                 with_gearth_icon(
                     egui::ViewportBuilder::default()
                         .with_title(&title)
-                        .with_inner_size([620.0, 360.0])
-                        .with_min_inner_size([400.0, 240.0]),
+                        .with_inner_size([640.0, 380.0])
+                        .with_min_inner_size([420.0, 240.0]),
                 ),
                 |console_ctx, class| {
-                    console_ctx.set_visuals(theme_visuals.clone());
+                    apply_app_style(console_ctx, theme, custom_accent);
                     let render_console = |ui: &mut egui::Ui,
                                           console: &mut VecDeque<String>,
                                           i18n: &I18n| {
@@ -9472,18 +9669,19 @@ impl eframe::App for Desktop {
             } else {
                 egui::WindowLevel::Normal
             };
-            let theme_visuals = self.theme.visuals_with_accent(self.custom_accent);
+            let theme = self.theme;
+            let custom_accent = self.custom_accent;
             ctx.show_viewport_immediate(
                 egui::ViewportId::from_hash_of("logger_window"),
                 with_gearth_icon(
                     egui::ViewportBuilder::default()
                         .with_title(&title)
                         .with_window_level(level)
-                        .with_inner_size([850.0, 600.0])
-                        .with_min_inner_size([480.0, 320.0]),
+                        .with_inner_size([880.0, 620.0])
+                        .with_min_inner_size([520.0, 340.0]),
                 ),
                 |logger_ctx, class| {
-                    logger_ctx.set_visuals(theme_visuals.clone());
+                    apply_app_style(logger_ctx, theme, custom_accent);
                     if class == egui::ViewportClass::Embedded {
                         egui::Window::new(&title)
                             .id(egui::Id::new("floating_logger"))
@@ -10892,7 +11090,7 @@ impl Desktop {
     fn extensions(&mut self, ui: &mut egui::Ui) {
         let palette = self.theme.palette_with_accent(self.custom_accent);
         let avail_w = ui.available_width().max(580.0);
-        let table_h = (ui.available_height() - 80.0).clamp(110.0, 460.0);
+        let table_h = (ui.available_height() - 88.0).max(160.0);
         let fire_tex = self
             .logos
             .as_ref()
@@ -10918,28 +11116,37 @@ impl Desktop {
         let mut pending_restart: Option<String> = None;
         let mut pending_uninstall: Option<(Option<u64>, String, String)> = None;
 
-        // Pixel-faithful Extensions.fxml 5-column bordered table with vertical dividers
+        // Clean 5-column table with soft horizontal hairlines and comfortable row height
         group_box(ui, self.theme, egui::Margin::same(0.0), |ui| {
             let box_w = (avail_w - 2.0).max(560.0);
             ui.set_width(box_w);
             let inner_w = (box_w - 2.0).max(540.0);
-            let col_title = (inner_w * 0.21).floor();
-            let col_desc = (inner_w * 0.36).floor();
+            let col_title = (inner_w * 0.22).floor();
+            let col_desc = (inner_w * 0.35).floor();
             let col_author = (inner_w * 0.17).floor();
-            let col_ver = (inner_w * 0.12).floor();
-            let col_edit = (inner_w - col_title - col_desc - col_author - col_ver).max(76.0);
+            let col_ver = (inner_w * 0.11).floor();
+            let col_edit = (inner_w - col_title - col_desc - col_author - col_ver).max(88.0);
             let col_xs = [
                 col_title,
                 col_title + col_desc,
                 col_title + col_desc + col_author,
                 col_title + col_desc + col_author + col_ver,
             ];
-            let grid_stroke = egui::Stroke::new(1.0_f32, palette.table_grid_line);
+            let grid_stroke = egui::Stroke::new(1.0_f32, palette.divider);
+            let col_stroke = egui::Stroke::new(
+                1.0_f32,
+                egui::Color32::from_rgba_unmultiplied(
+                    palette.divider.r(),
+                    palette.divider.g(),
+                    palette.divider.b(),
+                    110,
+                ),
+            );
 
-            // Header row (centered labels, dark #282828 / light #f7f7f7, vertical dividers)
+            // Header row
             let header_resp = egui::Frame::none()
                 .fill(palette.table_header_bg)
-                .inner_margin(egui::Margin::symmetric(0.0, 5.0))
+                .inner_margin(egui::Margin::symmetric(0.0, 6.0))
                 .show(ui, |ui| {
                     ui.horizontal(|ui| {
                         ui.spacing_mut().item_spacing.x = 0.0;
@@ -10951,13 +11158,16 @@ impl Desktop {
                             (col_edit, "tab.extensions.table.edit"),
                         ] {
                             ui.allocate_ui_with_layout(
-                                egui::vec2(w, 18.0),
-                                egui::Layout::centered_and_justified(egui::Direction::LeftToRight),
+                                egui::vec2(w, 20.0),
+                                egui::Layout::left_to_right(egui::Align::Center),
                                 |ui| {
                                     ui.set_min_width(w);
                                     ui.set_max_width(w);
+                                    ui.add_space(10.0);
                                     ui.label(
                                         egui::RichText::new(self.i18n.text(key))
+                                            .size(11.5)
+                                            .strong()
                                             .color(palette.table_header_text),
                                     );
                                 },
@@ -10972,7 +11182,7 @@ impl Desktop {
                         egui::pos2(hrect.left() + dx, hrect.top()),
                         egui::pos2(hrect.left() + dx, hrect.bottom()),
                     ],
-                    grid_stroke,
+                    col_stroke,
                 );
             }
             ui.painter()
@@ -10994,35 +11204,46 @@ impl Desktop {
                          render_actions: &mut dyn FnMut(&mut egui::Ui)| {
                             let row_resp = egui::Frame::none()
                                 .fill(bg)
-                                .inner_margin(egui::Margin::symmetric(0.0, 3.0))
+                                .inner_margin(egui::Margin::symmetric(0.0, 4.0))
                                 .show(ui, |ui| {
                                     ui.horizontal(|ui| {
                                         ui.spacing_mut().item_spacing.x = 0.0;
-                                        for (w, text) in [
+                                        for (idx, (w, text)) in [
                                             (col_title, title),
                                             (col_desc, desc),
                                             (col_author, author),
                                             (col_ver, ver),
-                                        ] {
+                                        ]
+                                        .into_iter()
+                                        .enumerate()
+                                        {
                                             ui.allocate_ui_with_layout(
-                                                egui::vec2(w, 20.0),
+                                                egui::vec2(w, 24.0),
                                                 egui::Layout::left_to_right(egui::Align::Center),
                                                 |ui| {
                                                     ui.set_min_width(w);
                                                     ui.set_max_width(w);
-                                                    ui.add_space(6.0);
-                                                    ui.add(egui::Label::new(text).truncate());
+                                                    ui.add_space(10.0);
+                                                    let rt = if idx == 0 {
+                                                        egui::RichText::new(text).strong()
+                                                    } else if idx >= 2 {
+                                                        egui::RichText::new(text)
+                                                            .color(palette.text_muted)
+                                                    } else {
+                                                        egui::RichText::new(text)
+                                                    };
+                                                    ui.add(egui::Label::new(rt).truncate());
                                                 },
                                             );
                                         }
                                         ui.allocate_ui_with_layout(
-                                            egui::vec2(col_edit, 20.0),
+                                            egui::vec2(col_edit, 24.0),
                                             egui::Layout::left_to_right(egui::Align::Center),
                                             |ui| {
                                                 ui.set_min_width(col_edit);
                                                 ui.set_max_width(col_edit);
                                                 ui.add_space(8.0);
-                                                ui.spacing_mut().item_spacing.x = 6.0;
+                                                ui.spacing_mut().item_spacing.x = 4.0;
                                                 render_actions(ui);
                                             },
                                         );
@@ -11035,7 +11256,7 @@ impl Desktop {
                                         egui::pos2(r.left() + dx, r.top()),
                                         egui::pos2(r.left() + dx, r.bottom()),
                                     ],
-                                    grid_stroke,
+                                    col_stroke,
                                 );
                             }
                             ui.painter()

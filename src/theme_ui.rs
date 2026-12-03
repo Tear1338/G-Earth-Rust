@@ -41,12 +41,24 @@ fn blend_color(a: egui::Color32, b: egui::Color32, t: f32) -> egui::Color32 {
     egui::Color32::from_rgb(mix(a.r(), b.r()), mix(a.g(), b.g()), mix(a.b(), b.b()))
 }
 
+/// Pick crisp white or dark ink for maximum WCAG legibility on top of `bg`.
+pub fn contrasting_fg(bg: egui::Color32) -> egui::Color32 {
+    let luma = 0.2126 * (bg.r() as f32) + 0.7152 * (bg.g() as f32) + 0.0722 * (bg.b() as f32);
+    if luma >= 158.0 {
+        egui::Color32::from_rgb(0x14, 0x16, 0x1a)
+    } else {
+        egui::Color32::WHITE
+    }
+}
+
 #[derive(Clone, Copy, Debug)]
 pub struct ThemePalette {
     pub titlebar_bg: egui::Color32,
     pub content_bg: egui::Color32,
+    pub card_bg: egui::Color32,
     pub outer_border: egui::Color32,
     pub group_border: egui::Color32,
+    pub divider: egui::Color32,
     pub tab_inactive_text: egui::Color32,
     pub tab_hover_bg: egui::Color32,
     pub tab_active_bg: egui::Color32,
@@ -58,8 +70,10 @@ pub struct ThemePalette {
     pub table_row_blue: egui::Color32,
     pub table_row_active: egui::Color32,
     pub table_row_inactive: egui::Color32,
-    pub table_grid_line: egui::Color32,
     pub primary_accent: egui::Color32,
+    pub danger_accent: egui::Color32,
+    pub success_accent: egui::Color32,
+    pub warning_accent: egui::Color32,
     pub text_muted: egui::Color32,
 }
 
@@ -112,96 +126,109 @@ impl AppTheme {
     pub fn palette_with_accent(self, custom_accent: Option<egui::Color32>) -> ThemePalette {
         let mut p = match self {
             Self::GEarth => ThemePalette {
-                titlebar_bg: egui::Color32::from_rgb(0xf4, 0xf4, 0xf4),
-                content_bg: egui::Color32::WHITE,
-                outer_border: egui::Color32::from_rgb(0xce, 0xce, 0xce),
-                group_border: egui::Color32::from_rgb(0x88, 0x88, 0x88),
-                tab_inactive_text: egui::Color32::from_rgb(0x33, 0x7a, 0xb7),
-                tab_hover_bg: egui::Color32::from_rgb(0xee, 0xee, 0xee),
-                tab_active_bg: egui::Color32::WHITE,
-                tab_active_text: egui::Color32::from_rgb(0x33, 0x33, 0x33),
-                tab_active_border: egui::Color32::from_rgb(0xdd, 0xdd, 0xdd),
-                table_header_bg: egui::Color32::from_rgb(0xf7, 0xf7, 0xf7),
-                table_header_text: egui::Color32::from_rgb(0x44, 0x44, 0x44),
-                table_row_alt_bg: egui::Color32::from_rgb(0xfa, 0xfa, 0xfa),
-                table_row_blue: egui::Color32::from_rgb(0xf0, 0xff, 0xff),
+                titlebar_bg: egui::Color32::from_rgb(0xf3, 0xf5, 0xf8),
+                content_bg: egui::Color32::from_rgb(0xf8, 0xf9, 0xfb),
+                card_bg: egui::Color32::WHITE,
+                outer_border: egui::Color32::from_rgb(0xd4, 0xda, 0xe3),
+                group_border: egui::Color32::from_rgb(0xd8, 0xde, 0xe6),
+                divider: egui::Color32::from_rgb(0xe5, 0xe9, 0xf0),
+                tab_inactive_text: egui::Color32::from_rgb(0x4b, 0x58, 0x6b),
+                tab_hover_bg: egui::Color32::from_rgb(0xe8, 0xed, 0xf4),
+                tab_active_bg: egui::Color32::from_rgb(0xf8, 0xf9, 0xfb),
+                tab_active_text: egui::Color32::from_rgb(0x16, 0x1c, 0x24),
+                tab_active_border: egui::Color32::from_rgb(0xd4, 0xda, 0xe3),
+                table_header_bg: egui::Color32::from_rgb(0xf2, 0xf4, 0xf8),
+                table_header_text: egui::Color32::from_rgb(0x4a, 0x55, 0x65),
+                table_row_alt_bg: egui::Color32::from_rgb(0xf9, 0xfa, 0xfc),
+                table_row_blue: egui::Color32::from_rgb(0xec, 0xf5, 0xfd),
                 table_row_active: egui::Color32::WHITE,
-                table_row_inactive: egui::Color32::from_rgb(0xcc, 0xcc, 0xcc),
-                table_grid_line: egui::Color32::from_rgb(0xcc, 0xcc, 0xcc),
-                primary_accent: egui::Color32::from_rgb(0x33, 0x7a, 0xb7),
-                text_muted: egui::Color32::from_rgb(0x55, 0x55, 0x55),
+                table_row_inactive: egui::Color32::from_rgb(0xf1, 0xf3, 0xf6),
+                primary_accent: egui::Color32::from_rgb(0x25, 0x6d, 0xb0),
+                danger_accent: egui::Color32::from_rgb(0xd1, 0x3b, 0x38),
+                success_accent: egui::Color32::from_rgb(0x1f, 0x8a, 0x4c),
+                warning_accent: egui::Color32::from_rgb(0xc6, 0x73, 0x16),
+                text_muted: egui::Color32::from_rgb(0x5c, 0x66, 0x75),
             },
             Self::GEarthDark => ThemePalette {
-                titlebar_bg: egui::Color32::from_rgb(0x22, 0x22, 0x22),
-                content_bg: egui::Color32::from_rgb(0x33, 0x33, 0x33),
-                outer_border: egui::Color32::from_rgb(0x22, 0x22, 0x22),
-                group_border: egui::Color32::from_rgb(0x88, 0x88, 0x88),
-                tab_inactive_text: egui::Color32::from_rgb(0x5d, 0x83, 0xb4),
-                tab_hover_bg: egui::Color32::from_rgb(0x44, 0x44, 0x44),
-                tab_active_bg: egui::Color32::from_rgb(0x33, 0x33, 0x33),
-                tab_active_text: egui::Color32::from_rgb(0xee, 0xee, 0xee),
-                tab_active_border: egui::Color32::from_rgb(0x11, 0x11, 0x11),
-                table_header_bg: egui::Color32::from_rgb(0x28, 0x28, 0x28),
-                table_header_text: egui::Color32::from_rgb(0xe8, 0xe8, 0xe8),
-                table_row_alt_bg: egui::Color32::from_rgb(0x38, 0x38, 0x38),
-                table_row_blue: egui::Color32::from_rgb(0x3d, 0x5b, 0x69),
-                table_row_active: egui::Color32::from_rgb(0x52, 0x52, 0x52),
-                table_row_inactive: egui::Color32::from_rgb(0x5e, 0x5e, 0x5e),
-                table_grid_line: egui::Color32::from_rgb(0x78, 0x78, 0x78),
-                primary_accent: egui::Color32::from_rgb(0x5d, 0x83, 0xb4),
-                text_muted: egui::Color32::from_rgb(0xb8, 0xb8, 0xb8),
+                titlebar_bg: egui::Color32::from_rgb(0x18, 0x1a, 0x1f),
+                content_bg: egui::Color32::from_rgb(0x1e, 0x20, 0x26),
+                card_bg: egui::Color32::from_rgb(0x25, 0x28, 0x30),
+                outer_border: egui::Color32::from_rgb(0x31, 0x36, 0x41),
+                group_border: egui::Color32::from_rgb(0x34, 0x39, 0x45),
+                divider: egui::Color32::from_rgb(0x2f, 0x34, 0x3f),
+                tab_inactive_text: egui::Color32::from_rgb(0x9a, 0xa5, 0xb6),
+                tab_hover_bg: egui::Color32::from_rgb(0x26, 0x2a, 0x33),
+                tab_active_bg: egui::Color32::from_rgb(0x1e, 0x20, 0x26),
+                tab_active_text: egui::Color32::from_rgb(0xf2, 0xf4, 0xf8),
+                tab_active_border: egui::Color32::from_rgb(0x31, 0x36, 0x41),
+                table_header_bg: egui::Color32::from_rgb(0x1f, 0x22, 0x29),
+                table_header_text: egui::Color32::from_rgb(0xb4, 0xbe, 0xcc),
+                table_row_alt_bg: egui::Color32::from_rgb(0x28, 0x2c, 0x35),
+                table_row_blue: egui::Color32::from_rgb(0x24, 0x36, 0x47),
+                table_row_active: egui::Color32::from_rgb(0x2a, 0x2f, 0x3a),
+                table_row_inactive: egui::Color32::from_rgb(0x22, 0x25, 0x2d),
+                primary_accent: egui::Color32::from_rgb(0x4c, 0x89, 0xc8),
+                danger_accent: egui::Color32::from_rgb(0xd9, 0x4b, 0x4b),
+                success_accent: egui::Color32::from_rgb(0x36, 0xb3, 0x6b),
+                warning_accent: egui::Color32::from_rgb(0xe0, 0x91, 0x32),
+                text_muted: egui::Color32::from_rgb(0x98, 0xa2, 0xb3),
             },
             Self::Fluxer => ThemePalette {
-                titlebar_bg: egui::Color32::from_rgb(0x13, 0x11, 0x1c),
-                content_bg: egui::Color32::from_rgb(0x1a, 0x18, 0x26),
-                outer_border: egui::Color32::from_rgb(0x2e, 0x2a, 0x45),
-                group_border: egui::Color32::from_rgb(0x3d, 0x38, 0x5c),
-                tab_inactive_text: egui::Color32::from_rgb(0x8c, 0x88, 0xff),
-                tab_hover_bg: egui::Color32::from_rgb(0x25, 0x22, 0x38),
-                tab_active_bg: egui::Color32::from_rgb(0x1a, 0x18, 0x26),
-                tab_active_text: egui::Color32::from_rgb(0xf2, 0xf1, 0xff),
-                tab_active_border: egui::Color32::from_rgb(0x46, 0x41, 0xd9),
-                table_header_bg: egui::Color32::from_rgb(0x15, 0x13, 0x20),
-                table_header_text: egui::Color32::from_rgb(0xe2, 0xe0, 0xff),
-                table_row_alt_bg: egui::Color32::from_rgb(0x20, 0x1d, 0x30),
-                table_row_blue: egui::Color32::from_rgb(0x26, 0x23, 0x54),
-                table_row_active: egui::Color32::from_rgb(0x2b, 0x27, 0x42),
-                table_row_inactive: egui::Color32::from_rgb(0x2e, 0x2b, 0x3e),
-                table_grid_line: egui::Color32::from_rgb(0x38, 0x34, 0x54),
+                titlebar_bg: egui::Color32::from_rgb(0x11, 0x10, 0x1a),
+                content_bg: egui::Color32::from_rgb(0x16, 0x15, 0x22),
+                card_bg: egui::Color32::from_rgb(0x1e, 0x1c, 0x2d),
+                outer_border: egui::Color32::from_rgb(0x2c, 0x29, 0x44),
+                group_border: egui::Color32::from_rgb(0x31, 0x2d, 0x4c),
+                divider: egui::Color32::from_rgb(0x2a, 0x27, 0x42),
+                tab_inactive_text: egui::Color32::from_rgb(0x9b, 0x97, 0xc2),
+                tab_hover_bg: egui::Color32::from_rgb(0x21, 0x1f, 0x34),
+                tab_active_bg: egui::Color32::from_rgb(0x16, 0x15, 0x22),
+                tab_active_text: egui::Color32::from_rgb(0xf3, 0xf2, 0xff),
+                tab_active_border: egui::Color32::from_rgb(0x35, 0x31, 0x54),
+                table_header_bg: egui::Color32::from_rgb(0x18, 0x16, 0x26),
+                table_header_text: egui::Color32::from_rgb(0xb8, 0xb4, 0xdc),
+                table_row_alt_bg: egui::Color32::from_rgb(0x22, 0x20, 0x34),
+                table_row_blue: egui::Color32::from_rgb(0x26, 0x23, 0x4c),
+                table_row_active: egui::Color32::from_rgb(0x26, 0x23, 0x3b),
+                table_row_inactive: egui::Color32::from_rgb(0x1d, 0x1b, 0x2c),
                 primary_accent: egui::Color32::from_rgb(0x46, 0x41, 0xd9),
-                text_muted: egui::Color32::from_rgb(0x9c, 0x99, 0xb8),
+                danger_accent: egui::Color32::from_rgb(0xe0, 0x4f, 0x5f),
+                success_accent: egui::Color32::from_rgb(0x34, 0xbe, 0x7b),
+                warning_accent: egui::Color32::from_rgb(0xe5, 0x9a, 0x2b),
+                text_muted: egui::Color32::from_rgb(0x97, 0x93, 0xb8),
             },
             Self::Tanji => ThemePalette {
-                titlebar_bg: egui::Color32::from_rgb(0xf4, 0xf2, 0xee),
-                content_bg: egui::Color32::from_rgb(0xff, 0xfe, 0xfc),
-                outer_border: egui::Color32::from_rgb(0xff, 0xa5, 0x00),
-                group_border: egui::Color32::from_rgb(0x88, 0x88, 0x88),
-                tab_inactive_text: egui::Color32::from_rgb(0xb7, 0x77, 0x14),
-                tab_hover_bg: egui::Color32::from_rgb(0xee, 0xee, 0xee),
-                tab_active_bg: egui::Color32::from_rgb(0xff, 0xfe, 0xfc),
-                tab_active_text: egui::Color32::from_rgb(0x33, 0x33, 0x33),
-                tab_active_border: egui::Color32::from_rgb(0xdd, 0xdd, 0xdd),
-                table_header_bg: egui::Color32::from_rgb(0xf7, 0xf5, 0xf0),
-                table_header_text: egui::Color32::from_rgb(0x44, 0x44, 0x44),
-                table_row_alt_bg: egui::Color32::from_rgb(0xfc, 0xf9, 0xf4),
-                table_row_blue: egui::Color32::from_rgb(0xff, 0xf0, 0xe3),
+                titlebar_bg: egui::Color32::from_rgb(0xf4, 0xf0, 0xe8),
+                content_bg: egui::Color32::from_rgb(0xfa, 0xf7, 0xf2),
+                card_bg: egui::Color32::from_rgb(0xff, 0xfe, 0xfc),
+                outer_border: egui::Color32::from_rgb(0xe0, 0xd4, 0xc2),
+                group_border: egui::Color32::from_rgb(0xe2, 0xd8, 0xc8),
+                divider: egui::Color32::from_rgb(0xec, 0xe4, 0xd7),
+                tab_inactive_text: egui::Color32::from_rgb(0x6e, 0x58, 0x3a),
+                tab_hover_bg: egui::Color32::from_rgb(0xec, 0xe4, 0xd6),
+                tab_active_bg: egui::Color32::from_rgb(0xfa, 0xf7, 0xf2),
+                tab_active_text: egui::Color32::from_rgb(0x26, 0x1f, 0x16),
+                tab_active_border: egui::Color32::from_rgb(0xe0, 0xd4, 0xc2),
+                table_header_bg: egui::Color32::from_rgb(0xf5, 0xf0, 0xe7),
+                table_header_text: egui::Color32::from_rgb(0x5d, 0x4d, 0x38),
+                table_row_alt_bg: egui::Color32::from_rgb(0xfc, 0xf9, 0xf3),
+                table_row_blue: egui::Color32::from_rgb(0xff, 0xf3, 0xe0),
                 table_row_active: egui::Color32::WHITE,
-                table_row_inactive: egui::Color32::from_rgb(0xcc, 0xcc, 0xcc),
-                table_grid_line: egui::Color32::from_rgb(0xcc, 0xcc, 0xcc),
-                primary_accent: egui::Color32::from_rgb(0xb7, 0x77, 0x14),
-                text_muted: egui::Color32::from_rgb(0x55, 0x55, 0x55),
+                table_row_inactive: egui::Color32::from_rgb(0xf3, 0xee, 0xe5),
+                primary_accent: egui::Color32::from_rgb(0xc0, 0x76, 0x12),
+                danger_accent: egui::Color32::from_rgb(0xc9, 0x38, 0x32),
+                success_accent: egui::Color32::from_rgb(0x24, 0x8a, 0x4e),
+                warning_accent: egui::Color32::from_rgb(0xc6, 0x73, 0x16),
+                text_muted: egui::Color32::from_rgb(0x6c, 0x62, 0x54),
             },
         };
         if let Some(accent) = custom_accent {
             p.primary_accent = accent;
-            p.tab_inactive_text = if self.is_dark() {
-                blend_color(accent, egui::Color32::WHITE, 0.35)
+            p.table_row_blue = if self.is_dark() {
+                blend_color(p.card_bg, accent, 0.22)
             } else {
-                blend_color(accent, egui::Color32::BLACK, 0.15)
+                blend_color(egui::Color32::WHITE, accent, 0.12)
             };
-            if matches!(self, Self::Fluxer) {
-                p.tab_active_border = accent;
-            }
         }
         p
     }
@@ -213,187 +240,154 @@ impl AppTheme {
 
     pub fn visuals_with_accent(self, custom_accent: Option<egui::Color32>) -> egui::Visuals {
         let p = self.palette_with_accent(custom_accent);
-        let mut v = match self {
-            Self::GEarth => {
-                let mut v = egui::Visuals::light();
-                let focus = egui::Color32::from_rgb(0x66, 0xaf, 0xe9);
-                let border = egui::Color32::from_rgb(0xcc, 0xcc, 0xcc);
-                let hover_bg = egui::Color32::from_rgb(0xe6, 0xe6, 0xe6);
-                let hover_border = egui::Color32::from_rgb(0xac, 0xac, 0xac);
-                v.window_fill = p.content_bg;
-                v.panel_fill = p.content_bg;
-                v.extreme_bg_color = egui::Color32::WHITE;
-                v.faint_bg_color = p.table_header_bg;
-                v.override_text_color = Some(egui::Color32::from_rgb(0x1f, 0x1f, 0x1f));
-                v.hyperlink_color = p.primary_accent;
-                v.window_rounding = egui::Rounding::same(6.0);
-                v.window_stroke = egui::Stroke::new(1.0_f32, p.outer_border);
-                v.selection.bg_fill = egui::Color32::from_rgb(0xd9, 0xed, 0xf7);
-                v.selection.stroke = egui::Stroke::new(1.0_f32, focus);
-                v.widgets.noninteractive.bg_fill = p.content_bg;
-                v.widgets.noninteractive.bg_stroke = egui::Stroke::new(1.0_f32, border);
-                v.widgets.noninteractive.rounding = egui::Rounding::same(4.0);
-                v.widgets.inactive.bg_fill = egui::Color32::WHITE;
-                v.widgets.inactive.weak_bg_fill = egui::Color32::WHITE;
-                v.widgets.inactive.bg_stroke = egui::Stroke::new(1.0_f32, border);
-                v.widgets.inactive.fg_stroke = egui::Stroke::new(1.0_f32, egui::Color32::BLACK);
-                v.widgets.inactive.rounding = egui::Rounding::same(4.0);
-                v.widgets.hovered.bg_fill = hover_bg;
-                v.widgets.hovered.weak_bg_fill = hover_bg;
-                v.widgets.hovered.bg_stroke = egui::Stroke::new(1.0_f32, hover_border);
-                v.widgets.hovered.fg_stroke = egui::Stroke::new(1.0_f32, egui::Color32::BLACK);
-                v.widgets.hovered.rounding = egui::Rounding::same(4.0);
-                v.widgets.active.bg_fill = hover_bg;
-                v.widgets.active.weak_bg_fill = hover_bg;
-                v.widgets.active.bg_stroke = egui::Stroke::new(1.0_f32, focus);
-                v.widgets.active.fg_stroke = egui::Stroke::new(1.0_f32, egui::Color32::BLACK);
-                v.widgets.active.rounding = egui::Rounding::same(4.0);
-                v.widgets.open.bg_fill = egui::Color32::WHITE;
-                v.widgets.open.bg_stroke = egui::Stroke::new(1.0_f32, focus);
-                v.widgets.open.rounding = egui::Rounding::same(4.0);
-                v
-            }
-            Self::GEarthDark => {
-                let mut v = egui::Visuals::dark();
-                let focus = egui::Color32::from_rgb(0x66, 0xaf, 0xe9);
-                let border = egui::Color32::from_rgb(0x88, 0x88, 0x88);
-                let btn_bg = egui::Color32::from_rgb(0x26, 0x26, 0x26);
-                let input_bg = egui::Color32::from_rgb(0x36, 0x36, 0x36);
-                let text = egui::Color32::from_rgb(0xf0, 0xf0, 0xf0);
-                v.window_fill = p.content_bg;
-                v.panel_fill = p.content_bg;
-                v.extreme_bg_color = input_bg;
-                v.faint_bg_color = p.table_header_bg;
-                v.override_text_color = Some(text);
-                v.hyperlink_color = egui::Color32::from_rgb(0x6e, 0xa8, 0xfe);
-                v.window_rounding = egui::Rounding::same(6.0);
-                v.window_stroke = egui::Stroke::new(1.0_f32, p.outer_border);
-                v.selection.bg_fill = egui::Color32::from_rgb(0x28, 0x60, 0x90);
-                v.selection.stroke = egui::Stroke::new(1.0_f32, focus);
-                v.widgets.noninteractive.bg_fill = p.content_bg;
-                v.widgets.noninteractive.bg_stroke = egui::Stroke::new(1.0_f32, border);
-                v.widgets.noninteractive.rounding = egui::Rounding::same(4.0);
-                v.widgets.inactive.bg_fill = btn_bg;
-                v.widgets.inactive.weak_bg_fill = btn_bg;
-                v.widgets.inactive.bg_stroke = egui::Stroke::new(1.0_f32, border);
-                v.widgets.inactive.fg_stroke = egui::Stroke::new(1.0_f32, text);
-                v.widgets.inactive.rounding = egui::Rounding::same(4.0);
-                v.widgets.hovered.bg_fill = input_bg;
-                v.widgets.hovered.weak_bg_fill = input_bg;
-                v.widgets.hovered.bg_stroke = egui::Stroke::new(1.0_f32, border);
-                v.widgets.hovered.fg_stroke = egui::Stroke::new(1.0_f32, text);
-                v.widgets.hovered.rounding = egui::Rounding::same(4.0);
-                v.widgets.active.bg_fill = input_bg;
-                v.widgets.active.weak_bg_fill = input_bg;
-                v.widgets.active.bg_stroke = egui::Stroke::new(1.0_f32, focus);
-                v.widgets.active.fg_stroke = egui::Stroke::new(1.0_f32, text);
-                v.widgets.active.rounding = egui::Rounding::same(4.0);
-                v.widgets.open.bg_fill = btn_bg;
-                v.widgets.open.bg_stroke = egui::Stroke::new(1.0_f32, focus);
-                v.widgets.open.rounding = egui::Rounding::same(4.0);
-                v
-            }
-            Self::Fluxer => {
-                let mut v = egui::Visuals::dark();
-                let accent = p.primary_accent;
-                let focus = blend_color(accent, egui::Color32::WHITE, 0.28);
-                let border = egui::Color32::from_rgb(0x3d, 0x38, 0x5c);
-                let btn_bg = egui::Color32::from_rgb(0x23, 0x20, 0x34);
-                let hover_bg = egui::Color32::from_rgb(0x2e, 0x2a, 0x48);
-                let input_bg = egui::Color32::from_rgb(0x14, 0x12, 0x1f);
-                let text = egui::Color32::from_rgb(0xf2, 0xf1, 0xff);
-                v.window_fill = p.content_bg;
-                v.panel_fill = p.content_bg;
-                v.extreme_bg_color = input_bg;
-                v.faint_bg_color = p.table_header_bg;
-                v.override_text_color = Some(text);
-                v.hyperlink_color = p.tab_inactive_text;
-                v.window_rounding = egui::Rounding::same(7.0);
-                v.window_stroke = egui::Stroke::new(1.0_f32, p.outer_border);
-                v.selection.bg_fill = blend_color(p.content_bg, accent, 0.55);
-                v.selection.stroke = egui::Stroke::new(1.0_f32, focus);
-                v.widgets.noninteractive.bg_fill = p.content_bg;
-                v.widgets.noninteractive.bg_stroke = egui::Stroke::new(1.0_f32, border);
-                v.widgets.noninteractive.rounding = egui::Rounding::same(5.0);
-                v.widgets.inactive.bg_fill = btn_bg;
-                v.widgets.inactive.weak_bg_fill = btn_bg;
-                v.widgets.inactive.bg_stroke = egui::Stroke::new(1.0_f32, border);
-                v.widgets.inactive.fg_stroke = egui::Stroke::new(1.0_f32, text);
-                v.widgets.inactive.rounding = egui::Rounding::same(5.0);
-                v.widgets.hovered.bg_fill = hover_bg;
-                v.widgets.hovered.weak_bg_fill = hover_bg;
-                v.widgets.hovered.bg_stroke = egui::Stroke::new(1.0_f32, focus);
-                v.widgets.hovered.fg_stroke = egui::Stroke::new(1.0_f32, egui::Color32::WHITE);
-                v.widgets.hovered.rounding = egui::Rounding::same(5.0);
-                v.widgets.active.bg_fill = blend_color(hover_bg, accent, 0.45);
-                v.widgets.active.weak_bg_fill = blend_color(hover_bg, accent, 0.45);
-                v.widgets.active.bg_stroke = egui::Stroke::new(1.0_f32, focus);
-                v.widgets.active.fg_stroke = egui::Stroke::new(1.0_f32, egui::Color32::WHITE);
-                v.widgets.active.rounding = egui::Rounding::same(5.0);
-                v.widgets.open.bg_fill = btn_bg;
-                v.widgets.open.bg_stroke = egui::Stroke::new(1.0_f32, focus);
-                v.widgets.open.rounding = egui::Rounding::same(5.0);
-                v
-            }
-            Self::Tanji => {
-                let mut v = egui::Visuals::light();
-                let focus = egui::Color32::from_rgb(0xe9, 0xb3, 0x65);
-                let border = egui::Color32::from_rgb(0xcc, 0xcc, 0xcc);
-                let hover_bg = egui::Color32::from_rgb(0xee, 0xe8, 0xdf);
-                let hover_border = egui::Color32::from_rgb(0xb7, 0x77, 0x14);
-                v.window_fill = p.content_bg;
-                v.panel_fill = p.content_bg;
-                v.extreme_bg_color = egui::Color32::WHITE;
-                v.faint_bg_color = p.table_header_bg;
-                v.override_text_color = Some(egui::Color32::from_rgb(0x1f, 0x1f, 0x1f));
-                v.hyperlink_color = p.primary_accent;
-                v.window_rounding = egui::Rounding::same(6.0);
-                v.window_stroke = egui::Stroke::new(1.0_f32, p.outer_border);
-                v.selection.bg_fill = egui::Color32::from_rgb(0xf6, 0xe4, 0xc1);
-                v.selection.stroke = egui::Stroke::new(1.0_f32, focus);
-                v.widgets.noninteractive.bg_fill = p.content_bg;
-                v.widgets.noninteractive.bg_stroke = egui::Stroke::new(1.0_f32, border);
-                v.widgets.noninteractive.rounding = egui::Rounding::same(4.0);
-                v.widgets.inactive.bg_fill = egui::Color32::WHITE;
-                v.widgets.inactive.weak_bg_fill = egui::Color32::WHITE;
-                v.widgets.inactive.bg_stroke = egui::Stroke::new(1.0_f32, border);
-                v.widgets.inactive.fg_stroke = egui::Stroke::new(1.0_f32, egui::Color32::BLACK);
-                v.widgets.inactive.rounding = egui::Rounding::same(4.0);
-                v.widgets.hovered.bg_fill = hover_bg;
-                v.widgets.hovered.weak_bg_fill = hover_bg;
-                v.widgets.hovered.bg_stroke = egui::Stroke::new(1.0_f32, hover_border);
-                v.widgets.hovered.fg_stroke = egui::Stroke::new(1.0_f32, egui::Color32::BLACK);
-                v.widgets.hovered.rounding = egui::Rounding::same(4.0);
-                v.widgets.active.bg_fill = hover_bg;
-                v.widgets.active.weak_bg_fill = hover_bg;
-                v.widgets.active.bg_stroke = egui::Stroke::new(1.0_f32, focus);
-                v.widgets.active.fg_stroke = egui::Stroke::new(1.0_f32, egui::Color32::BLACK);
-                v.widgets.active.rounding = egui::Rounding::same(4.0);
-                v.widgets.open.bg_fill = egui::Color32::WHITE;
-                v.widgets.open.bg_stroke = egui::Stroke::new(1.0_f32, focus);
-                v.widgets.open.rounding = egui::Rounding::same(4.0);
-                v
-            }
+        let accent = p.primary_accent;
+        let is_dark = self.is_dark();
+        let mut v = if is_dark {
+            egui::Visuals::dark()
+        } else {
+            egui::Visuals::light()
         };
-        if let Some(accent) = custom_accent {
-            let focus = if self.is_dark() {
-                blend_color(accent, egui::Color32::WHITE, 0.25)
-            } else {
-                accent
-            };
-            v.hyperlink_color = p.tab_inactive_text;
-            v.selection.bg_fill = if self.is_dark() {
-                blend_color(p.content_bg, accent, 0.50)
-            } else {
-                blend_color(egui::Color32::WHITE, accent, 0.22)
-            };
-            v.selection.stroke = egui::Stroke::new(1.0_f32, focus);
-            v.widgets.hovered.bg_stroke = egui::Stroke::new(1.0_f32, focus);
-            v.widgets.active.bg_stroke = egui::Stroke::new(1.0_f32, focus);
-            v.widgets.open.bg_stroke = egui::Stroke::new(1.0_f32, focus);
-        }
+
+        let focus = if is_dark {
+            blend_color(accent, egui::Color32::WHITE, 0.25)
+        } else {
+            accent
+        };
+        let text = p.tab_active_text;
+        let ctrl_border = p.group_border;
+        let ctrl_hover_border = if is_dark {
+            blend_color(p.group_border, egui::Color32::WHITE, 0.22)
+        } else {
+            blend_color(p.group_border, egui::Color32::BLACK, 0.22)
+        };
+        let (btn_bg, hover_bg, active_bg, input_bg) = match self {
+            Self::GEarth => (
+                egui::Color32::WHITE,
+                egui::Color32::from_rgb(0xef, 0xf2, 0xf7),
+                egui::Color32::from_rgb(0xe3, 0xe8, 0xf0),
+                egui::Color32::WHITE,
+            ),
+            Self::GEarthDark => (
+                egui::Color32::from_rgb(0x2c, 0x30, 0x3a),
+                egui::Color32::from_rgb(0x35, 0x3a, 0x46),
+                egui::Color32::from_rgb(0x3e, 0x44, 0x52),
+                egui::Color32::from_rgb(0x18, 0x1a, 0x20),
+            ),
+            Self::Fluxer => (
+                egui::Color32::from_rgb(0x25, 0x22, 0x38),
+                egui::Color32::from_rgb(0x2f, 0x2b, 0x48),
+                blend_color(egui::Color32::from_rgb(0x2f, 0x2b, 0x48), accent, 0.35),
+                egui::Color32::from_rgb(0x12, 0x11, 0x1c),
+            ),
+            Self::Tanji => (
+                egui::Color32::WHITE,
+                egui::Color32::from_rgb(0xf2, 0xec, 0xe2),
+                egui::Color32::from_rgb(0xe8, 0xdf, 0xd0),
+                egui::Color32::WHITE,
+            ),
+        };
+
+        v.window_fill = p.card_bg;
+        v.panel_fill = p.content_bg;
+        v.extreme_bg_color = input_bg;
+        v.faint_bg_color = p.table_header_bg;
+        v.override_text_color = Some(text);
+        v.hyperlink_color = if is_dark {
+            blend_color(accent, egui::Color32::WHITE, 0.32)
+        } else {
+            accent
+        };
+        v.window_rounding = egui::Rounding::same(8.0);
+        v.window_stroke = egui::Stroke::new(1.0_f32, p.outer_border);
+        v.window_shadow = egui::epaint::Shadow {
+            offset: egui::vec2(0.0, 4.0),
+            blur: 14.0,
+            spread: 0.0,
+            color: egui::Color32::from_black_alpha(if is_dark { 90 } else { 32 }),
+        };
+        v.popup_shadow = egui::epaint::Shadow {
+            offset: egui::vec2(0.0, 3.0),
+            blur: 10.0,
+            spread: 0.0,
+            color: egui::Color32::from_black_alpha(if is_dark { 84 } else { 28 }),
+        };
+        v.selection.bg_fill = if is_dark {
+            blend_color(p.card_bg, accent, 0.45)
+        } else {
+            blend_color(egui::Color32::WHITE, accent, 0.20)
+        };
+        v.selection.stroke = egui::Stroke::new(1.0_f32, focus);
+
+        let ctrl_rounding = egui::Rounding::same(4.0);
+        v.widgets.noninteractive.bg_fill = p.content_bg;
+        v.widgets.noninteractive.bg_stroke = egui::Stroke::new(1.0_f32, p.divider);
+        v.widgets.noninteractive.fg_stroke = egui::Stroke::new(1.0_f32, text);
+        v.widgets.noninteractive.rounding = ctrl_rounding;
+
+        v.widgets.inactive.bg_fill = btn_bg;
+        v.widgets.inactive.weak_bg_fill = btn_bg;
+        v.widgets.inactive.bg_stroke = egui::Stroke::new(1.0_f32, ctrl_border);
+        v.widgets.inactive.fg_stroke = egui::Stroke::new(1.0_f32, text);
+        v.widgets.inactive.rounding = ctrl_rounding;
+
+        v.widgets.hovered.bg_fill = hover_bg;
+        v.widgets.hovered.weak_bg_fill = hover_bg;
+        v.widgets.hovered.bg_stroke = egui::Stroke::new(1.0_f32, ctrl_hover_border);
+        v.widgets.hovered.fg_stroke = egui::Stroke::new(1.0_f32, text);
+        v.widgets.hovered.rounding = ctrl_rounding;
+        v.widgets.hovered.expansion = 0.0;
+
+        v.widgets.active.bg_fill = active_bg;
+        v.widgets.active.weak_bg_fill = active_bg;
+        v.widgets.active.bg_stroke = egui::Stroke::new(1.0_f32, focus);
+        v.widgets.active.fg_stroke = egui::Stroke::new(1.0_f32, text);
+        v.widgets.active.rounding = ctrl_rounding;
+        v.widgets.active.expansion = 0.0;
+
+        v.widgets.open.bg_fill = hover_bg;
+        v.widgets.open.weak_bg_fill = hover_bg;
+        v.widgets.open.bg_stroke = egui::Stroke::new(1.0_f32, focus);
+        v.widgets.open.fg_stroke = egui::Stroke::new(1.0_f32, text);
+        v.widgets.open.rounding = ctrl_rounding;
+
         v
     }
+}
+
+/// Apply the unified application typography, spacing, and visual tokens to an `egui::Context`.
+pub fn apply_app_style(ctx: &egui::Context, theme: AppTheme, custom_accent: Option<egui::Color32>) {
+    let mut style = (*ctx.style()).clone();
+    style.visuals = theme.visuals_with_accent(custom_accent);
+    style.spacing.item_spacing = egui::vec2(8.0, 6.0);
+    style.spacing.button_padding = egui::vec2(10.0, 4.5);
+    style.spacing.interact_size = egui::vec2(36.0, 24.0);
+    style.spacing.window_margin = egui::Margin::same(10.0);
+    style.spacing.menu_margin = egui::Margin::same(6.0);
+    style.spacing.indent = 16.0;
+    style.spacing.scroll = egui::style::ScrollStyle {
+        floating: true,
+        bar_width: 7.0,
+        handle_min_length: 24.0,
+        bar_inner_margin: 3.0,
+        bar_outer_margin: 2.0,
+        ..Default::default()
+    };
+    style
+        .text_styles
+        .insert(egui::TextStyle::Heading, egui::FontId::proportional(17.0));
+    style
+        .text_styles
+        .insert(egui::TextStyle::Body, egui::FontId::proportional(13.0));
+    style
+        .text_styles
+        .insert(egui::TextStyle::Button, egui::FontId::proportional(12.5));
+    style
+        .text_styles
+        .insert(egui::TextStyle::Small, egui::FontId::proportional(11.0));
+    style
+        .text_styles
+        .insert(egui::TextStyle::Monospace, egui::FontId::monospace(12.0));
+    ctx.set_style(style);
 }
 
 pub struct ThemeLogos {
@@ -555,7 +549,7 @@ fn load_png_texture(ctx: &egui::Context, name: &str, bytes: &[u8]) -> Option<egu
     Some(ctx.load_texture(name, image, egui::TextureOptions::LINEAR))
 }
 
-/// Draw the iconic G-Earth `#888888` 5px rounded border container.
+/// Elevated 2-level surface card container with a subtle hairline border (6px radius).
 pub fn group_box<R>(
     ui: &mut egui::Ui,
     theme: AppTheme,
@@ -564,11 +558,110 @@ pub fn group_box<R>(
 ) -> egui::InnerResponse<R> {
     let p = theme.palette();
     egui::Frame::none()
-        .fill(p.content_bg)
+        .fill(p.card_bg)
         .stroke(egui::Stroke::new(1.0_f32, p.group_border))
-        .rounding(egui::Rounding::same(5.0))
+        .rounding(egui::Rounding::same(6.0))
         .inner_margin(inner_margin)
         .show(ui, add_contents)
+}
+
+/// Clean section heading label (consistent typography, no italic clutter).
+pub fn section_heading(ui: &mut egui::Ui, label: &str, palette: ThemePalette) {
+    ui.label(
+        egui::RichText::new(label)
+            .size(11.5)
+            .strong()
+            .color(palette.text_muted),
+    );
+}
+
+/// Filled primary call-to-action button using the active theme accent and auto-contrasted ink.
+pub fn primary_button(
+    ui: &mut egui::Ui,
+    label: &str,
+    palette: ThemePalette,
+    min_size: egui::Vec2,
+    enabled: bool,
+) -> egui::Response {
+    let fill = palette.primary_accent;
+    let fg = contrasting_fg(fill);
+    ui.add_enabled(
+        enabled,
+        egui::Button::new(egui::RichText::new(label).color(fg).strong())
+            .fill(fill)
+            .stroke(egui::Stroke::new(
+                1.0_f32,
+                blend_color(fill, egui::Color32::WHITE, 0.14),
+            ))
+            .rounding(egui::Rounding::same(4.0))
+            .min_size(min_size),
+    )
+}
+
+/// Filled destructive call-to-action button (e.g., Abort / Stop) with crisp contrast.
+pub fn danger_button(
+    ui: &mut egui::Ui,
+    label: &str,
+    palette: ThemePalette,
+    min_size: egui::Vec2,
+) -> egui::Response {
+    let fill = palette.danger_accent;
+    let fg = contrasting_fg(fill);
+    ui.add(
+        egui::Button::new(egui::RichText::new(label).color(fg).strong())
+            .fill(fill)
+            .stroke(egui::Stroke::new(
+                1.0_f32,
+                blend_color(fill, egui::Color32::WHITE, 0.14),
+            ))
+            .rounding(egui::Rounding::same(4.0))
+            .min_size(min_size),
+    )
+}
+
+/// Compact selectable segmented chip (used for Client mode selection and Store quick navigation).
+pub fn mode_chip(
+    ui: &mut egui::Ui,
+    selected: bool,
+    label: &str,
+    palette: ThemePalette,
+) -> egui::Response {
+    let font = egui::FontId::proportional(12.0);
+    let fg = if selected {
+        contrasting_fg(palette.primary_accent)
+    } else {
+        palette.tab_active_text
+    };
+    let galley = ui.painter().layout_no_wrap(label.to_owned(), font, fg);
+    let desired = egui::vec2(galley.size().x + 16.0, 24.0);
+    let (rect, response) = ui.allocate_exact_size(desired, egui::Sense::click());
+    if ui.is_rect_visible(rect) {
+        let is_dark = ui.visuals().dark_mode;
+        let fill = if selected {
+            palette.primary_accent
+        } else if response.hovered() {
+            palette.tab_hover_bg
+        } else if is_dark {
+            blend_color(palette.card_bg, egui::Color32::WHITE, 0.04)
+        } else {
+            palette.content_bg
+        };
+        let stroke = if selected {
+            egui::Stroke::new(1.0_f32, palette.primary_accent)
+        } else if response.hovered() {
+            egui::Stroke::new(1.0_f32, palette.outer_border)
+        } else {
+            egui::Stroke::new(1.0_f32, palette.divider)
+        };
+        ui.painter()
+            .rect(rect, egui::Rounding::same(4.0), fill, stroke);
+        let text_pos = egui::pos2(
+            rect.center().x - galley.size().x * 0.5,
+            rect.center().y - galley.size().y * 0.5,
+        );
+        ui.painter().galley(text_pos, galley, fg);
+    }
+    response.on_hover_cursor(egui::CursorIcon::PointingHand)
 }
 
 /// Borderless icon action button (e.g., green Play triangle / red Exit door from beta-29).
@@ -580,14 +673,16 @@ pub fn icon_action(
 ) -> egui::Response {
     if let Some(tex) = tex {
         let (rect, response) =
-            ui.allocate_exact_size(egui::vec2(size + 4.0, size + 4.0), egui::Sense::click());
+            ui.allocate_exact_size(egui::vec2(size + 6.0, size + 6.0), egui::Sense::click());
         if ui.is_rect_visible(rect) {
             if response.hovered() {
-                ui.painter().rect_filled(
-                    rect,
-                    egui::Rounding::same(3.0),
-                    egui::Color32::from_white_alpha(28),
-                );
+                let hover_fill = if ui.visuals().dark_mode {
+                    egui::Color32::from_white_alpha(28)
+                } else {
+                    egui::Color32::from_black_alpha(18)
+                };
+                ui.painter()
+                    .rect_filled(rect, egui::Rounding::same(4.0), hover_fill);
             }
             let img_rect = egui::Rect::from_center_size(rect.center(), egui::vec2(size, size));
             ui.painter().image(
@@ -597,7 +692,7 @@ pub fn icon_action(
                 egui::Color32::WHITE,
             );
         }
-        response
+        response.on_hover_cursor(egui::CursorIcon::PointingHand)
     } else {
         ui.small_button(fallback)
     }
@@ -628,22 +723,20 @@ pub fn dark_mode_pill_switch(
         let radius = rect.height() * 0.5;
         let is_dark = theme.is_dark();
         let bg = if *theme == AppTheme::Fluxer {
-            custom_accent.unwrap_or(egui::Color32::from_rgb(0x46, 0x41, 0xd9))
+            custom_accent.unwrap_or(egui::Color32::from_rgb(0x55, 0x50, 0xe6))
         } else if is_dark {
             custom_accent
-                .map(|c| blend_color(egui::Color32::from_rgb(0x3a, 0x3a, 0x3a), c, 0.45))
-                .unwrap_or(egui::Color32::from_rgb(0x4a, 0x4a, 0x4a))
+                .map(|c| blend_color(egui::Color32::from_rgb(0x32, 0x36, 0x42), c, 0.50))
+                .unwrap_or(egui::Color32::from_rgb(0x4c, 0x89, 0xc8))
         } else if *theme == AppTheme::Tanji {
-            egui::Color32::from_rgb(0xe9, 0xb3, 0x65)
+            egui::Color32::from_rgb(0xd4, 0x94, 0x3c)
         } else {
-            egui::Color32::from_rgb(0xd4, 0xd4, 0xd4)
+            egui::Color32::from_rgb(0xc8, 0xd0, 0xdc)
         };
-        let border = if *theme == AppTheme::Fluxer {
-            blend_color(bg, egui::Color32::WHITE, 0.35)
-        } else if is_dark {
-            egui::Color32::from_rgb(0x88, 0x88, 0x88)
+        let border = if is_dark {
+            blend_color(bg, egui::Color32::WHITE, 0.25)
         } else {
-            egui::Color32::from_rgb(0x99, 0x99, 0x99)
+            blend_color(bg, egui::Color32::BLACK, 0.16)
         };
         ui.painter()
             .rect(rect, radius, bg, egui::Stroke::new(1.0_f32, border));
@@ -654,14 +747,14 @@ pub fn dark_mode_pill_switch(
         };
         ui.painter().circle_filled(
             egui::pos2(knob_x, rect.center().y),
-            radius - 4.0,
+            radius - 3.5,
             egui::Color32::WHITE,
         );
     }
-    response
+    response.on_hover_cursor(egui::CursorIcon::PointingHand)
 }
 
-/// Draw an original Bootstrap-styled G-Earth top tab.
+/// Clean top navigation tab with crisp accent indicator and smooth hover fill.
 pub fn tab_button(
     ui: &mut egui::Ui,
     selected: bool,
@@ -669,22 +762,21 @@ pub fn tab_button(
     palette: ThemePalette,
 ) -> egui::Response {
     let p = palette;
-    let font = egui::FontId::proportional(13.0);
-    let galley = ui.painter().layout_no_wrap(
-        label.to_owned(),
-        font,
-        if selected {
-            p.tab_active_text
-        } else {
-            p.tab_inactive_text
-        },
-    );
-    let desired = egui::vec2(galley.size().x + 20.0, 26.0);
+    let font = egui::FontId::proportional(12.5);
+    let text_color = if selected {
+        p.tab_active_text
+    } else {
+        p.tab_inactive_text
+    };
+    let galley = ui
+        .painter()
+        .layout_no_wrap(label.to_owned(), font, text_color);
+    let desired = egui::vec2(galley.size().x + 16.0, 28.0);
     let (rect, response) = ui.allocate_exact_size(desired, egui::Sense::click());
     if ui.is_rect_visible(rect) {
         let rounding = egui::Rounding {
-            nw: 4.0,
-            ne: 4.0,
+            nw: 5.0,
+            ne: 5.0,
             sw: 0.0,
             se: 0.0,
         };
@@ -700,20 +792,22 @@ pub fn tab_button(
         }
         if selected {
             let stroke = egui::Stroke::new(1.0_f32, p.tab_active_border);
+            ui.painter().rect_stroke(rect, rounding, stroke);
+            // Crisp 2px accent indicator across the top edge of the active tab
+            let accent_bar = egui::Rect::from_min_max(
+                egui::pos2(rect.left() + 4.0, rect.top() + 0.5),
+                egui::pos2(rect.right() - 4.0, rect.top() + 2.5),
+            );
             ui.painter()
-                .line_segment([rect.left_bottom(), rect.left_top()], stroke);
-            ui.painter()
-                .line_segment([rect.left_top(), rect.right_top()], stroke);
-            ui.painter()
-                .line_segment([rect.right_top(), rect.right_bottom()], stroke);
+                .rect_filled(accent_bar, egui::Rounding::same(1.0), p.primary_accent);
         }
         let text_pos = egui::pos2(
             rect.center().x - galley.size().x * 0.5,
-            rect.center().y - galley.size().y * 0.5,
+            rect.center().y - galley.size().y * 0.5 + 0.5,
         );
-        ui.painter().galley(text_pos, galley, p.tab_active_text);
+        ui.painter().galley(text_pos, galley, text_color);
     }
-    response
+    response.on_hover_cursor(egui::CursorIcon::PointingHand)
 }
 
 /// Crisp DPI-independent vector icons drawn directly via `egui::Painter`
@@ -1005,7 +1099,7 @@ pub fn vector_icon_button(
             egui::Rect::from_center_size(rect.center(), egui::vec2(icon_size, icon_size));
         draw_vector_icon(ui.painter(), icon_rect, icon, color);
     }
-    resp
+    resp.on_hover_cursor(egui::CursorIcon::PointingHand)
 }
 
 /// Clickable button with a crisp vector icon on the left and a text label on the right.
@@ -1062,7 +1156,7 @@ pub fn vector_text_button(
         );
         ui.painter().galley(text_pos, galley, fg);
     }
-    resp
+    resp.on_hover_cursor(egui::CursorIcon::PointingHand)
 }
 
 /// Parse beta-29 `500+0` or `500` scheduler interval strings.
@@ -1165,5 +1259,31 @@ mod tests {
         assert!(parse_interval_spec("0+0").is_err());
         assert!(parse_interval_spec("500+501").is_err());
         assert!(parse_interval_spec("abc").is_err());
+    }
+
+    #[test]
+    fn themes_expose_distinct_two_level_surfaces_and_legible_cta_contrast() {
+        for theme in AppTheme::ALL {
+            let p = theme.palette();
+            assert_ne!(
+                p.content_bg, p.card_bg,
+                "{:?} should separate canvas from elevated cards",
+                theme
+            );
+            assert_ne!(
+                p.table_row_active, p.table_row_inactive,
+                "{:?} should distinguish active and inactive rows",
+                theme
+            );
+            // Primary and danger buttons must always choose high-contrast foreground ink.
+            assert_eq!(
+                contrasting_fg(egui::Color32::from_rgb(0x25, 0x6d, 0xb0)),
+                egui::Color32::WHITE
+            );
+            assert_ne!(
+                contrasting_fg(egui::Color32::from_rgb(0xf5, 0xd0, 0x33)),
+                egui::Color32::WHITE
+            );
+        }
     }
 }

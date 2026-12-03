@@ -1788,10 +1788,10 @@ pub fn explain_packet(
     let description = if skipped {
         if french {
             format!(
-                "Gros paquet binaire ({payload_len} octets — ex: plan de salle, mobis ou inventaire)"
+                "Gros paquet binaire ({payload_len} octets, ex. plan de salle, mobis ou inventaire)"
             )
         } else {
-            format!("Large binary packet ({payload_len} bytes — e.g. room map, furni or inventory)")
+            format!("Large binary packet ({payload_len} bytes, e.g. room map, furni or inventory)")
         }
     } else if fields.is_empty() && payload_len <= 2 {
         match (direction, french) {
@@ -1818,10 +1818,10 @@ pub fn explain_packet(
             .is_ok_and(|v| (0..=64).contains(&v))
     {
         if french {
-            "2 petits entiers — probablement des coordonnées (X, Y) ou un choix · clique Renommer"
+            "2 petits entiers : coordonnées (X, Y) ou choix. Clique Renommer pour l'identifier."
                 .to_owned()
         } else {
-            "2 small integers — likely tile coordinates (X, Y) or a selection · click Rename"
+            "2 small integers: coordinates (X, Y) or selection. Click Rename to label it."
                 .to_owned()
         }
     } else {
@@ -1830,23 +1830,21 @@ pub fn explain_packet(
         if string_count > 0 {
             if french {
                 format!(
-                    "Paquet non nommé · contient du texte ({n} champ(s)) — clique Renommer pour l'identifier"
+                    "Paquet non nommé, {n} champ(s) avec texte. Clique Renommer pour l'identifier."
                 )
             } else {
-                format!("Unnamed packet · contains text ({n} field(s)) — click Rename to label it")
+                format!("Unnamed packet, {n} field(s) with text. Click Rename to label it.")
             }
         } else if n > 0 {
             if french {
-                format!(
-                    "Paquet non nommé · {n} valeur(s) — clique Renommer pour lui donner un intitulé"
-                )
+                format!("Paquet non nommé, {n} valeur(s). Clique Renommer pour l'identifier.")
             } else {
-                format!("Unnamed packet · {n} value(s) — click Rename to label it")
+                format!("Unnamed packet, {n} value(s). Click Rename to label it.")
             }
         } else if french {
-            format!("Paquet non nommé ({payload_len} octets) — clique Renommer pour l'identifier")
+            format!("Paquet non nommé ({payload_len} octets). Clique Renommer pour l'identifier.")
         } else {
-            format!("Unnamed packet ({payload_len} bytes) — click Rename to label it")
+            format!("Unnamed packet ({payload_len} bytes). Click Rename to label it.")
         }
     };
 

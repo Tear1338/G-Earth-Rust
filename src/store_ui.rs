@@ -1,4 +1,6 @@
-use crate::theme_ui::{vector_icon, vector_icon_button, vector_text_button, VectorIcon};
+use crate::theme_ui::{
+    mode_chip, vector_icon, vector_icon_button, vector_text_button, ThemePalette, VectorIcon,
+};
 use eframe::egui;
 use gearth_rust::{
     extension_host::ExtensionHost,
@@ -288,9 +290,11 @@ impl StoreUi {
         self.zoomed_screenshot = None;
     }
 
+    #[allow(clippy::too_many_arguments)]
     pub fn show(
         &mut self,
         ui: &mut egui::Ui,
+        palette: ThemePalette,
         host: Option<&Arc<ExtensionHost>>,
         java: &Path,
         i18n: &I18n,
@@ -616,31 +620,14 @@ impl StoreUi {
                 });
             });
 
-        // 2. Quick Links Navigation Bar (exact beta-29 strip + Installed badge + Search)
-        let nav_bg = if dark {
-            egui::Color32::from_rgb(0x24, 0x24, 0x24)
-        } else {
-            egui::Color32::WHITE
-        };
-        let link_color = if dark {
-            egui::Color32::from_rgb(0x63, 0xb3, 0xed)
-        } else {
-            egui::Color32::from_rgb(0x1e, 0x7e, 0xb8)
-        };
-        let active_link_color = if dark {
-            egui::Color32::WHITE
-        } else {
-            egui::Color32::from_rgb(0x0c, 0x3b, 0x57)
-        };
-
+        // 2. Quick Links Navigation Bar (clean segmented mode_chip strip matching the active theme)
         egui::Frame::none()
-            .fill(nav_bg)
-            .inner_margin(egui::Margin::symmetric(12.0, 7.0))
+            .fill(palette.titlebar_bg)
+            .inner_margin(egui::Margin::symmetric(14.0, 8.0))
             .show(ui, |ui| {
                 ui.set_width(ui.available_width());
                 ui.horizontal(|ui| {
-                    ui.strong("Quick Links:");
-                    ui.add_space(6.0);
+                    ui.spacing_mut().item_spacing.x = 5.0;
                     let installed_count = self.installed.len();
                     let nav_items: [(&str, StoreView); 5] = [
                         ("Recent", StoreView::Recent),
@@ -658,37 +645,19 @@ impl StoreUi {
                         } else {
                             label.to_owned()
                         };
-                        let text = if is_active {
-                            egui::RichText::new(display)
-                                .strong()
-                                .underline()
-                                .color(active_link_color)
-                        } else {
-                            egui::RichText::new(display).underline().color(link_color)
-                        };
-                        if ui
-                            .add(egui::Label::new(text).sense(egui::Sense::click()))
-                            .clicked()
-                        {
+                        if mode_chip(ui, is_active, &display, palette).clicked() {
                             next_view = Some(target);
                         }
-                        ui.add_space(8.0);
                     }
                     ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
                         let is_search = self.view == StoreView::Search;
-                        let s_text = if is_search {
-                            egui::RichText::new(i18n.text("ext.store.button.search"))
-                                .strong()
-                                .underline()
-                                .color(active_link_color)
-                        } else {
-                            egui::RichText::new(i18n.text("ext.store.button.search"))
-                                .underline()
-                                .color(link_color)
-                        };
-                        if ui
-                            .add(egui::Label::new(s_text).sense(egui::Sense::click()))
-                            .clicked()
+                        if mode_chip(
+                            ui,
+                            is_search,
+                            &i18n.text("ext.store.button.search"),
+                            palette,
+                        )
+                        .clicked()
                         {
                             next_view = Some(StoreView::Search);
                         }
@@ -696,54 +665,24 @@ impl StoreUi {
                 });
             });
 
-        // Subtle divider below Quick Links
+        // Subtle 1px hairline divider below navigation bar
         let sep_rect = ui.available_rect_before_wrap();
         ui.painter().line_segment(
             [
                 egui::pos2(sep_rect.left(), sep_rect.top()),
                 egui::pos2(sep_rect.right(), sep_rect.top()),
             ],
-            egui::Stroke::new(
-                1.0_f32,
-                if dark {
-                    egui::Color32::from_rgb(0x3e, 0x3e, 0x3e)
-                } else {
-                    egui::Color32::from_rgb(0xdc, 0xdc, 0xdc)
-                },
-            ),
+            egui::Stroke::new(1.0_f32, palette.tab_active_border),
         );
 
-        // 3. Body Container (Section Title + Inline Filter + Bordered List/Detail Box + Pagination)
-        let body_bg = if dark {
-            egui::Color32::from_rgb(0x2b, 0x2b, 0x2b)
-        } else {
-            egui::Color32::from_rgb(0xf7, 0xf7, 0xf7)
-        };
-        let frame_border = if dark {
-            egui::Color32::from_rgb(0x55, 0x62, 0x69)
-        } else {
-            egui::Color32::from_rgb(0x4a, 0x4a, 0x4a)
-        };
-        let row_divider = if dark {
-            egui::Color32::from_rgb(0x45, 0x55, 0x5e)
-        } else {
-            egui::Color32::from_rgb(0xa3, 0xc3, 0xd4)
-        };
-        let row_even = if dark {
-            egui::Color32::from_rgb(0x26, 0x33, 0x3a)
-        } else {
-            egui::Color32::from_rgb(0xee, 0xfb, 0xff)
-        };
-        let row_odd = if dark {
-            egui::Color32::from_rgb(0x2e, 0x3f, 0x48)
-        } else {
-            egui::Color32::from_rgb(0xc7, 0xeb, 0xfc)
-        };
-        let muted_fg = if dark {
-            egui::Color32::from_rgb(0xa8, 0xb6, 0xbe)
-        } else {
-            egui::Color32::from_rgb(0x4a, 0x55, 0x5c)
-        };
+        // 3. Body Container (theme-aligned 2-level surfaces: content_bg -> card_bg)
+        let body_bg = palette.content_bg;
+        let frame_border = palette.group_border;
+        let row_divider = palette.divider;
+        let row_even = palette.card_bg;
+        let row_odd = palette.table_row_alt_bg;
+        let muted_fg = palette.text_muted;
+        let link_color = ui.visuals().hyperlink_color;
 
         let mut total_pages: usize = 1;
         let mut total_items: usize = 0;
@@ -752,12 +691,12 @@ impl StoreUi {
         let viewport_w = ui.available_width();
         egui::Frame::none()
             .fill(body_bg)
-            .inner_margin(egui::Margin::symmetric(12.0, 8.0))
+            .inner_margin(egui::Margin::symmetric(14.0, 10.0))
             .show(ui, |ui| {
-                let body_w = (viewport_w - 24.0).max(200.0);
+                let body_w = (viewport_w - 28.0).max(200.0);
                 ui.set_min_width(body_w);
                 ui.set_max_width(body_w);
-                // Section title + quick live search bar (instant filter on list views!)
+                // Section title + quick live search bar
                 let is_list_view = matches!(
                     self.view,
                     StoreView::Recent
@@ -769,13 +708,9 @@ impl StoreUi {
                 ui.horizontal(|ui| {
                     ui.label(
                         egui::RichText::new(&section_title)
-                            .size(16.0)
+                            .size(15.0)
                             .strong()
-                            .color(if dark {
-                                egui::Color32::from_rgb(0xc8, 0xd4, 0xda)
-                            } else {
-                                egui::Color32::from_rgb(0x90, 0x96, 0x9b)
-                            }),
+                            .color(palette.tab_active_text),
                     );
                     if is_list_view {
                         ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
@@ -2881,7 +2816,7 @@ impl StoreUi {
         if let Some((zoom_title, zoom_key)) = self.zoomed_screenshot.clone() {
             if let Some(Some(tex)) = self.remote_textures.get(&zoom_key).cloned() {
                 let mut open = true;
-                egui::Window::new(format!("Screenshot — {zoom_title}"))
+                egui::Window::new(format!("Screenshot: {zoom_title}"))
                     .id(egui::Id::new("store_screenshot_zoom"))
                     .open(&mut open)
                     .collapsible(false)
