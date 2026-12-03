@@ -4,7 +4,7 @@
 
 # G-Earth Rust
 
-**Fast, native Rust desktop & CLI port of [G-Earth 1.5.4-beta-29](https://github.com/G-Realm/G-Earth)**  
+**Fast, native Rust desktop**  
 Built for **Habbo Classic HTML5 (Browser & Habbo Launcher)**, **Flash**, **Origins**, **Unity WebGL**, **Nitro**, and **HabboCity**, with 100% Sulek WIN63 packet coverage, a Power Packet Logger, targeted PAC proxy, multi-source G-ExtensionStore, and full Flash extension compatibility.
 
 [![Latest Release](https://img.shields.io/github/v/release/Tear1338/G-Earth-Rust?style=flat-square&logo=github&color=2b7a78)](https://github.com/Tear1338/G-Earth-Rust/releases/latest)
@@ -149,7 +149,7 @@ Desktop CLI flags: `-c / --connect <flash|html5|classic-js|origins|unity|nitro|c
 
 ## Credits & License
 
-- **Original G-Earth**: **sirjonasxx** and **G-Realm** contributors ([G-Realm/G-Earth](https://github.com/G-Realm/G-Earth), based on `1.5.4-beta-29`).
-- **Rust port**: **1desirable1337 / Tear1338** (independent port, not an official G-Realm release).
+- **Original G-Earth**: **sirjonasxx**.
+- **Rust port**: **1desirable1337 / Tear1338**.
 - **Encoding layout attribution**: Kepler / Quackster.
 - Licensed under the [MIT License](LICENSE).
