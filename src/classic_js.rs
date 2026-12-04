@@ -2212,7 +2212,7 @@ pub fn extract_packet_info(script: &str) -> Option<PacketInfoManager> {
     Some(PacketInfoManager::new(version, entries))
 }
 
-/// Locate the unique `setEncryption(<p1>,<p2>){` method definition in `HabboAirLauncher.browser.js`.
+/// Locate the unique `setEncryption(<p1>,<p2>){` method definition in legacy `classic-js` bundles.
 /// Returns `(brace_open_index_after, param1, param2)`.
 fn find_set_encryption_definition(source: &str) -> io::Result<(usize, String, String)> {
     let needle = "setEncryption(";
@@ -2271,6 +2271,254 @@ fn find_set_encryption_definition(source: &str) -> io::Result<(usize, String, St
             "Classic HTML5 launcher marker is ambiguous: setEncryption(a,b){",
         )),
     }
+}
+
+/// Read a JS field name (public `_foo` or ES private `#e`) starting at `start`.
+fn read_field_at(bytes: &[u8], start: usize) -> Option<(&str, usize)> {
+    let mut end = start;
+    if end < bytes.len() && bytes[end] == b'#' {
+        end += 1;
+    }
+    let ident_start = end;
+    while end < bytes.len() && is_js_ident_byte(bytes[end]) {
+        end += 1;
+    }
+    if end == ident_start {
+        return None;
+    }
+    std::str::from_utf8(&bytes[start..end])
+        .ok()
+        .map(|s| (s, end))
+}
+
+/// Structurally locate the `SocketConnection` encryption setter method and socket field
+/// across both legacy (`114..123`, unobfuscated `setEncryption`) and modern (`127..134+`,
+/// obfuscated `_r...(e,t){this.#i=e,this.#n=t}` with ES `#private` fields) `classic-js` bundles.
+///
+/// Returns `(insert_after_open_brace, out_param, in_param, socket_field_opt)`.
+fn find_connection_encryption_target(
+    source: &str,
+) -> io::Result<(usize, String, String, Option<String>)> {
+    if source.matches("createSocket(){").count() == 1 {
+        let cs_pos = source.find("createSocket(){").unwrap();
+        if let Some(cls_rel) = source[..cs_pos].rfind("=class") {
+            let conn_body = class_body(source, cls_rel, 24 * 1024);
+            if !conn_body.is_empty() {
+                let conn_base = cls_rel;
+                let conn_bytes = conn_body.as_bytes();
+
+                // Extract socket field from `get connected(){return this.<sock>?.connected`
+                let sock_field = conn_body
+                    .find("get connected(){return this.")
+                    .and_then(|p| {
+                        let f_start = p + "get connected(){return this.".len();
+                        let (field, after) = read_field_at(conn_bytes, f_start)?;
+                        if conn_body[after..].starts_with("?.connected") {
+                            Some(field.to_owned())
+                        } else {
+                            None
+                        }
+                    });
+
+                // Find `<method>(<p1>,<p2>){this.<f1>=<p1>,this.<f2>=<p2>}` inside Connection class.
+                let mut hits: Vec<(usize, String, String)> = Vec::new();
+                let mut scan = 0usize;
+                while let Some(rel) = conn_body[scan..].find("){this.") {
+                    let close_paren = scan + rel;
+                    // Walk backwards from `close_paren` to parse `(<p1>,<p2>)`
+                    if let Some(open_paren) = conn_body[..close_paren].rfind('(') {
+                        let params = &conn_body[open_paren + 1..close_paren];
+                        if let Some((p1_raw, p2_raw)) = params.split_once(',') {
+                            let p1 = p1_raw.trim();
+                            let p2 = p2_raw.trim();
+                            let valid_params = !p1.is_empty()
+                                && !p2.is_empty()
+                                && p1 != p2
+                                && p1.bytes().all(is_js_ident_byte)
+                                && p2.bytes().all(is_js_ident_byte)
+                                && open_paren > 0
+                                && is_js_ident_byte(conn_bytes[open_paren - 1]);
+                            if valid_params {
+                                let brace_open = close_paren + 1; // points to `{`
+                                let mut c = brace_open + "{this.".len();
+                                if let Some((f1, after_f1)) = read_field_at(conn_bytes, c) {
+                                    c = after_f1;
+                                    let assign1 = format!("={p1}");
+                                    if conn_body[c..].starts_with(&assign1) {
+                                        c += assign1.len();
+                                        if matches!(conn_bytes.get(c), Some(b',' | b';')) {
+                                            c += 1;
+                                            if conn_body[c..].starts_with("this.") {
+                                                c += "this.".len();
+                                                if let Some((f2, after_f2)) =
+                                                    read_field_at(conn_bytes, c)
+                                                {
+                                                    c = after_f2;
+                                                    let assign2 = format!("={p2}}}");
+                                                    if f1 != f2
+                                                        && conn_body[c..].starts_with(&assign2)
+                                                    {
+                                                        hits.push((
+                                                            conn_base + brace_open + 1,
+                                                            p1.to_owned(),
+                                                            p2.to_owned(),
+                                                        ));
+                                                    }
+                                                }
+                                            }
+                                        }
+                                    }
+                                }
+                            }
+                        }
+                    }
+                    scan = close_paren + 7;
+                }
+
+                if hits.len() == 1 {
+                    let (insert_at, p1, p2) = hits.pop().unwrap();
+                    return Ok((insert_at, p1, p2, sock_field));
+                }
+            }
+        }
+    }
+
+    let (insert_at, p1, p2) = find_set_encryption_definition(source)?;
+    Ok((insert_at, p1, p2, None))
+}
+
+/// Patch `Socket.connect()` to:
+/// 1. Expose the live `WebSocket` instance on `this.__gW` (critical on `127_classic-js+`
+///    where `Socket` stores its WebSocket in an ES `#private` field invisible to `Object.values`).
+/// 2. Remove the client-side `Sec-WebSocket-Protocol: habbo-classic` negotiation requirement
+///    without breaking `new WebSocket(url, proto)` on `127_classic-js+` (where passing `null`
+///    throws `SyntaxError` and fails `ws.protocol !== proto`).
+fn patch_websocket_subprotocol_and_capture(source: &str) -> io::Result<String> {
+    let bt_needle = ".binaryType=\"arraybuffer\"";
+    if source.matches(bt_needle).count() == 1 {
+        let bt_pos = source.find(bt_needle).unwrap();
+        let bytes = source.as_bytes();
+        let mut ws_start = bt_pos;
+        while ws_start > 0 && is_js_ident_byte(bytes[ws_start - 1]) {
+            ws_start -= 1;
+        }
+        let ws_var = &source[ws_start..bt_pos];
+        if !ws_var.is_empty() {
+            let win_start = ws_start.saturating_sub(260);
+            let win_end = (bt_pos + bt_needle.len() + 260).min(source.len());
+            let before = &source[win_start..ws_start];
+            let after = &source[bt_pos + bt_needle.len()..win_end];
+
+            // Modern `127_classic-js+`: unconditional `let <ws>=new WebSocket(<url>,<proto>)`
+            // paired with `if(<ws>.protocol!==<proto>){let ...="WebSocket subprotocol was not negotiated."`
+            let modern_new_ws_prefix = format!("{ws_var}=new WebSocket(");
+            if let Some(rel_new) = before.rfind(&modern_new_ws_prefix) {
+                let args_start_abs = win_start + rel_new + modern_new_ws_prefix.len();
+                if let Some(args_close_rel) = source[args_start_abs..ws_start].find(')') {
+                    let args_str = &source[args_start_abs..args_start_abs + args_close_rel];
+                    if let Some((url_expr, proto_expr)) = args_str.split_once(',') {
+                        let url_expr = url_expr.trim();
+                        let proto_expr = proto_expr.trim();
+                        let proto_check = format!("if({ws_var}.protocol!=={proto_expr}){{");
+                        if !url_expr.is_empty()
+                            && !proto_expr.is_empty()
+                            && !proto_expr.contains(',')
+                            && !before[..rel_new].ends_with(':')
+                        {
+                            if let Some(rel_check) = after.find(&proto_check) {
+                                let check_abs = bt_pos + bt_needle.len() + rel_check;
+                                let comma_abs = args_start_abs + args_str.find(',').unwrap();
+                                let close_paren_abs = args_start_abs + args_close_rel;
+
+                                // Apply 3 non-overlapping edits from right to left so offsets remain exact.
+                                let mut out = source.to_owned();
+                                out.replace_range(
+                                    check_abs..check_abs + proto_check.len(),
+                                    "if(!1){",
+                                );
+                                let bt_full_end = bt_pos + bt_needle.len();
+                                let bt_replacement =
+                                    format!("(this.__gW={ws_var},{ws_var}{bt_needle})");
+                                out.replace_range(ws_start..bt_full_end, &bt_replacement);
+                                out.replace_range(comma_abs..close_paren_abs, "");
+                                return Ok(out);
+                            }
+                        }
+                    }
+                }
+            }
+
+            // Legacy `114..123`: ternary `i==null?new WebSocket(t):new WebSocket(t,i)`
+            // Still capture `this.__gW=<ws>` and set `="habbo-classic"` -> `=null`.
+            let subproto_needle = format!("=\"{CLASSIC_JS_SUBPROTOCOL}\"");
+            if source.matches(&subproto_needle).count() == 1 {
+                let bt_full_end = bt_pos + bt_needle.len();
+                let mut out = String::with_capacity(source.len() + 24);
+                out.push_str(&source[..ws_start]);
+                out.push_str(&format!("(this.__gW={ws_var},{ws_var}{bt_needle})"));
+                out.push_str(&source[bt_full_end..]);
+                return Ok(out.replacen(&subproto_needle, "=null", 1));
+            }
+        }
+    }
+
+    // Minimal fallback (e.g. synthetic unit tests without Socket.connect)
+    let subproto_needle = format!("=\"{CLASSIC_JS_SUBPROTOCOL}\"");
+    let subproto_count = source.matches(&subproto_needle).count();
+    if subproto_count != 1 {
+        return Err(io::Error::other(format!(
+            "Classic HTML5 subprotocol marker count was {subproto_count}, expected 1"
+        )));
+    }
+    Ok(source.replacen(&subproto_needle, "=null", 1))
+}
+
+/// Future-proof `RC4.init(key)` by also exposing the 256-entry S-box array on `this.__gS`
+/// so S-box extraction keeps working even if a future build turns RC4 fields into `#private` fields.
+fn patch_rc4_init_expose_sbox(source: &str) -> String {
+    let bytes = source.as_bytes();
+    let mut hits: Vec<(usize, String)> = Vec::new();
+    let mut search = 0usize;
+    while let Some(rel) = source[search..].find("init(") {
+        let start = search + rel;
+        let p_start = start + "init(".len();
+        let mut c = p_start;
+        while c < bytes.len() && is_js_ident_byte(bytes[c]) {
+            c += 1;
+        }
+        if c > p_start && source[c..].starts_with("){") {
+            let body_open = c + 1;
+            let body = class_body(source, body_open, 1024);
+            if body.contains("<256;") && body.contains("%256") && body.contains(".toUint8Array()") {
+                // Find the S-box field assigned inside `for(...<256;...)this.<sbox>[this.<i>]=this.<i>`
+                if let Some(for_pos) = body.find("<256;") {
+                    let after_for = &body[for_pos..];
+                    if let Some(close_for) = after_for.find(")this.") {
+                        let field_off = for_pos + close_for + ")this.".len();
+                        if let Some((sbox_field, after_field)) =
+                            read_field_at(body.as_bytes(), field_off)
+                        {
+                            if body[after_field..].starts_with("[this.") {
+                                // Insert `,this.__gS=this.<sbox>` right before the closing `}` of `init`.
+                                let insert_at = body_open + body.len() - 1;
+                                hits.push((insert_at, sbox_field.to_owned()));
+                            }
+                        }
+                    }
+                }
+            }
+        }
+        search = start + 5;
+    }
+    if hits.len() != 1 {
+        return source.to_owned();
+    }
+    let (insert_at, sbox_field) = hits.pop().unwrap();
+    let mut out = String::with_capacity(source.len() + 32);
+    out.push_str(&source[..insert_at]);
+    out.push_str(&format!(";this.__gS=this.{sbox_field}"));
+    out.push_str(&source[insert_at..]);
+    out
 }
 
 /// Patch `ByteArray.readUTFBytes(e=this.bytesAvailable){return <dec>.decode(<expr>)}` so that
@@ -2348,24 +2596,23 @@ pub fn patch_launcher_js(source: &str, token_hex: &str) -> io::Result<String> {
             "invalid Classic HTML5 session token",
         ));
     }
-    let subproto_needle = format!("=\"{CLASSIC_JS_SUBPROTOCOL}\"");
-    let subproto_count = source.matches(&subproto_needle).count();
-    if subproto_count != 1 {
-        return Err(io::Error::other(format!(
-            "Classic HTML5 subprotocol marker count was {subproto_count}, expected 1"
-        )));
-    }
-    let patched_subproto = source.replacen(&subproto_needle, "=null", 1);
+    let patched_ws = patch_websocket_subprotocol_and_capture(source)?;
+    let patched_rc4 = patch_rc4_init_expose_sbox(&patched_ws);
 
-    let (insert_at, out_param, in_param) = find_set_encryption_definition(&patched_subproto)?;
+    let (insert_at, out_param, in_param, sock_field) =
+        find_connection_encryption_target(&patched_rc4)?;
+    let direct_ws_lookup = match sock_field {
+        Some(sf) => format!("(this.{sf}&&this.{sf}.__gW)||null"),
+        None => "null".to_owned(),
+    };
     let hook = format!(
-        "try{{const __gS=x=>x&&typeof x===\"object\"?Object.values(x).find(v=>(Array.isArray(v)||v instanceof Uint8Array)&&v.length===256):null;const __gO=__gS({out_param}),__gI=__gS({in_param});let __gW=null;for(const __gV of Object.values(this)){{if(__gV&&typeof __gV===\"object\"){{const __gF=Object.values(__gV).find(x=>typeof WebSocket!==\"undefined\"&&x instanceof WebSocket);if(__gF){{__gW=__gF;break}}}}}}if(__gO&&__gW&&__gW.readyState===WebSocket.OPEN){{const __gT=\"{token_hex}\",__gH=__gI?1:0,__gB=new Uint8Array(49+256+(__gH?256:0)),__gM=\"GEARTH_CLJS_RC4\\0\";for(let __gK=0;__gK<16;__gK++)__gB[__gK]=__gM.charCodeAt(__gK);for(let __gK=0;__gK<32;__gK++)__gB[16+__gK]=parseInt(__gT.slice(__gK*2,__gK*2+2),16);__gB[48]=1|(__gH?2:0);for(let __gK=0;__gK<256;__gK++)__gB[49+__gK]=__gO[__gK]&255;if(__gH)for(let __gK=0;__gK<256;__gK++)__gB[305+__gK]=__gI[__gK]&255;__gW.send(__gB)}}}}catch(_e){{}}"
+        "try{{const __gS=x=>x&&typeof x===\"object\"?(x.__gS||Object.values(x).find(v=>(Array.isArray(v)||v instanceof Uint8Array)&&v.length===256)):null;const __gO=__gS({out_param}),__gI=__gS({in_param});let __gW={direct_ws_lookup};if(!__gW){{for(const __gV of Object.values(this)){{if(__gV&&typeof __gV===\"object\"){{if(typeof WebSocket!==\"undefined\"&&__gV.__gW instanceof WebSocket){{__gW=__gV.__gW;break}}const __gF=Object.values(__gV).find(x=>typeof WebSocket!==\"undefined\"&&x instanceof WebSocket);if(__gF){{__gW=__gF;break}}}}}}}}if(__gO&&__gW&&__gW.readyState===WebSocket.OPEN){{const __gT=\"{token_hex}\",__gH=__gI?1:0,__gB=new Uint8Array(49+256+(__gH?256:0)),__gM=\"GEARTH_CLJS_RC4\\0\";for(let __gK=0;__gK<16;__gK++)__gB[__gK]=__gM.charCodeAt(__gK);for(let __gK=0;__gK<32;__gK++)__gB[16+__gK]=parseInt(__gT.slice(__gK*2,__gK*2+2),16);__gB[48]=1|(__gH?2:0);for(let __gK=0;__gK<256;__gK++)__gB[49+__gK]=__gO[__gK]&255;if(__gH)for(let __gK=0;__gK<256;__gK++)__gB[305+__gK]=__gI[__gK]&255;__gW.send(__gB)}}}}catch(_e){{}}"
     );
 
-    let mut out = String::with_capacity(patched_subproto.len() + hook.len());
-    out.push_str(&patched_subproto[..insert_at]);
+    let mut out = String::with_capacity(patched_rc4.len() + hook.len());
+    out.push_str(&patched_rc4[..insert_at]);
     out.push_str(&hook);
-    out.push_str(&patched_subproto[insert_at..]);
+    out.push_str(&patched_rc4[insert_at..]);
     Ok(patch_read_utf_bytes_latin1_fallback(&out))
 }
 
@@ -2530,6 +2777,22 @@ mod tests {
         assert!(patched.contains(
             r#"readUTFBytes(e=this.bytesAvailable){const __gV=this.readBytesView(Ije(e,this.bytesAvailable));try{return(globalThis.__gU8??=new TextDecoder("utf-8",{fatal:!0})).decode(__gV)}catch{return(globalThis.__gL1??=new TextDecoder("windows-1252")).decode(__gV)}}readMultiByte(){}"#
         ));
+    }
+
+    #[test]
+    fn patches_modern_134_private_fields_and_obfuscated_encryption_cleanly() {
+        let sample = r#"var kst="habbo-classic",K1=class{#t=null;connect(e,t){let r=this.resolveUrl(e,t);let a=new WebSocket(r,kst);this.#t=a,a.binaryType="arraybuffer",a.addEventListener("open",()=>{if(a.protocol!==kst){let s="WebSocket subprotocol was not negotiated.";a.close(1002,s);return}})}};var $9e=class{_i=0;_j=0;_s=[];init(e){let t=e.toUint8Array(),r=e.length;for(this._i=0;this._i<256;this._i++)this._s[this._i]=this._i;for(this._j=0,this._i=0;this._i<256;this._i++){this._j=(this._j+this._s[this._i]+t[this._i%r])%256}this._i=0,this._j=0}};var u7e=class{#e=null;#i=null;#n=null;createSocket(){this.#e=new K1}_r036aba9259aca2(e,t){this.#i=e,this.#n=t}get connected(){return this.#e?.connected??!1}};var BA=class{readUTFBytes(e=this.bytesAvailable){return eFe.decode(this.readBytesView(AQe(e,this.bytesAvailable)))}};"#;
+        let token = token_to_hex(&[0xcd; 32]);
+        let patched = patch_launcher_js(sample, &token).unwrap();
+        assert!(patched.contains("let a=new WebSocket(r);"));
+        assert!(!patched.contains("new WebSocket(r,kst)"));
+        assert!(patched.contains("(this.__gW=a,a.binaryType=\"arraybuffer\")"));
+        assert!(patched.contains("if(!1){let s=\"WebSocket subprotocol was not negotiated.\""));
+        assert!(patched.contains(";this.__gS=this._s}"));
+        assert!(patched.contains("_r036aba9259aca2(e,t){try{"));
+        assert!(patched.contains("(this.#e&&this.#e.__gW)||null"));
+        assert!(patched.contains(&token));
+        assert!(patched.contains("windows-1252"));
     }
 
     #[test]

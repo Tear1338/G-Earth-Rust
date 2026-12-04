@@ -501,6 +501,9 @@ impl ClassicElectronSession {
 
             let Ok(patched_js) = crate::classic_js::patch_launcher_js(source, &self.token_hex)
             else {
+                if !self.patched.contains(&asar_path) {
+                    let _ = fs::remove_file(&backup);
+                }
                 continue;
             };
             let Ok(rebuilt) = rebuild_asar_with_replacement(
