@@ -94,6 +94,7 @@ pub struct WebOptions {
     pub hotels: Hotels,
     pub city_mode: bool,
     pub classic_js_mode: bool,
+    pub classic_js_auto_reload: bool,
     pub classic_js_token: [u8; 32],
     pub allow_city_helper: bool,
     pub city_keys: Option<crate::nitro_city::CityKeys>,
@@ -122,6 +123,7 @@ impl WebOptions {
             hotels: Hotels::beta29(),
             city_mode: false,
             classic_js_mode: false,
+            classic_js_auto_reload: false,
             classic_js_token,
             allow_city_helper: false,
             city_keys: None,
@@ -1054,6 +1056,7 @@ impl Handler {
                 .and_then(|v| v.to_str().ok())
                 .is_some_and(|v| v.eq_ignore_ascii_case("gzip"));
             let token_hex = crate::classic_js::token_to_hex(&self.0.options.classic_js_token);
+            let auto_reload = self.0.options.classic_js_auto_reload;
             let result = tokio::task::spawn_blocking(
                 move || -> io::Result<(Vec<u8>, Option<PacketInfoManager>)> {
                     use std::io::Read;
@@ -1075,7 +1078,11 @@ impl Handler {
                         io::Error::other("Classic HTML5 launcher response was not UTF-8 JavaScript")
                     })?;
                     let extracted = crate::classic_js::extract_packet_info(&source);
-                    let patched = crate::classic_js::patch_launcher_js(&source, &token_hex)?;
+                    let patched = crate::classic_js::patch_launcher_js_with_options(
+                        &source,
+                        &token_hex,
+                        auto_reload,
+                    )?;
                     Ok((patched.into_bytes(), extracted))
                 },
             )

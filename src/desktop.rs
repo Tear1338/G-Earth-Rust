@@ -17,6 +17,7 @@ use gearth_rust::{
     packet::{Direction, Message, PacketFormat},
     packet_info::PacketInfoManager,
     packet_tools,
+    reconnect::{AutoReconnectState, ReconnectAction},
     relay::RelayOptions,
     relay::{Config, Event, Relay},
     rules::{Action, Rule, Rules},
@@ -568,6 +569,9 @@ struct Desktop {
     store: store_ui::StoreUi,
     python_console: gpython_ui::PythonUi,
     auto_detect: bool,
+    auto_reconnect: bool,
+    auto_rejoin_room: bool,
+    reconnect: AutoReconnectState,
     connection_port: String,
     connected_endpoint: Option<String>,
     connection_error: Option<String>,
@@ -1345,6 +1349,9 @@ impl Default for Desktop {
                     .join("extensions"),
             ),
             auto_detect: true,
+            auto_reconnect: false,
+            auto_rejoin_room: true,
+            reconnect: AutoReconnectState::default(),
             connection_port: "30000".into(),
             connected_endpoint: None,
             connection_error: None,
@@ -1790,11 +1797,15 @@ impl Desktop {
                     }
                     Event::Packet(message) => {
                         self.total += 1;
-                        self.logger_stats.record(
-                            message.direction,
-                            message.packet.header(),
-                            Instant::now(),
+                        let now = Instant::now();
+                        self.reconnect.observe_packet(
+                            &message,
+                            &self.packet_info,
+                            self.auto_reconnect && self.auto_rejoin_room,
+                            now,
                         );
+                        self.logger_stats
+                            .record(message.direction, message.packet.header(), now);
                         if self.debug_stdout {
                             println!(
                                 "[{}] #{} {}",
@@ -1928,12 +1939,23 @@ impl Desktop {
                         if self.logger_clear_on_disconnect {
                             clear_log_contents(&mut self.logs, &mut self.logs_bytes);
                         }
-                        if matches!(
+                        let single_session_tcp = matches!(
                             self.relay.as_ref(),
                             Some(Connection::Tcp(tcp)) if tcp.is_single_session()
-                        ) {
+                        );
+                        self.reconnect.on_unexpected_disconnect(
+                            self.auto_reconnect,
+                            self.auto_rejoin_room,
+                            single_session_tcp,
+                            Instant::now(),
+                        );
+                        if single_session_tcp {
                             finish_single_session_tcp = true;
-                            self.status = "Disconnected".into();
+                            self.status = if self.auto_reconnect {
+                                self.i18n.text("rust.connection.rearming")
+                            } else {
+                                "Disconnected".into()
+                            };
                         } else {
                             self.status = "Client disconnected; listening".into();
                             // Re-enable the system proxy if it was restored on connect while the
@@ -2135,6 +2157,40 @@ impl Desktop {
                         .replace("{count}", &errors.count.to_string())
                         .replace("{error}", &errors.latest)
                 };
+            }
+        }
+        let connected = self.relay.as_ref().is_some_and(Connection::connected);
+        let due_reconnect = self.reconnect.poll_due_actions(
+            &self.packet_info,
+            self.packet_format(Direction::ToServer),
+            connected,
+            Instant::now(),
+        );
+        for action in due_reconnect {
+            match action {
+                ReconnectAction::RearmConnection => {
+                    if self.auto_reconnect
+                        && !self.nitro
+                        && self.relay.is_none()
+                        && self.attachment_pending.is_none()
+                    {
+                        self.start_flash_or_origins_attach();
+                    }
+                }
+                ReconnectAction::SendPacket { packet, label } => {
+                    if self.auto_reconnect && self.auto_rejoin_room {
+                        if let Some(relay) = &self.relay {
+                            if relay.connected() {
+                                match relay.inject(Direction::ToServer, packet) {
+                                    Ok(()) => self.status = label,
+                                    Err(e) => {
+                                        self.status = format!("Auto-reconnect inject failed: {e}");
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
             }
         }
     }
@@ -2638,6 +2694,8 @@ impl Desktop {
 
         self.show_connection_profiles_bar(ui, idle, palette);
         ui.add_space(8.0);
+        self.show_auto_reconnect_bar(ui, palette);
+        ui.add_space(8.0);
         self.show_connection_doctor(ui, idle, palette);
         ui.add_space(8.0);
 
@@ -2856,6 +2914,7 @@ impl Desktop {
             });
     }
     fn stop_connection(&mut self) {
+        self.reconnect.on_manual_stop();
         if self.logger_connection_active || self.relay.as_ref().is_some_and(Connection::connected) {
             self.logger_window.on_disconnect();
         }
@@ -3272,6 +3331,63 @@ impl Desktop {
             .text("rust.profiles.loaded")
             .replace("{name}", &profile.name);
     }
+    fn show_auto_reconnect_bar(&mut self, ui: &mut egui::Ui, palette: theme_ui::ThemePalette) {
+        group_box(ui, self.theme, egui::Margin::symmetric(12.0, 7.0), |ui| {
+            ui.set_width((ui.available_width()).max(300.0));
+            ui.horizontal(|ui| {
+                ui.spacing_mut().item_spacing.x = 10.0;
+                ui.checkbox(
+                    &mut self.auto_reconnect,
+                    self.i18n.text("rust.connection.auto_reconnect"),
+                )
+                .on_hover_text(self.i18n.text("rust.connection.auto_reconnect_hint"));
+                ui.add_enabled(
+                    self.auto_reconnect,
+                    egui::Checkbox::new(
+                        &mut self.auto_rejoin_room,
+                        self.i18n.text("rust.connection.auto_rejoin_room"),
+                    ),
+                );
+                if let Some(location) = self.reconnect.location_summary() {
+                    ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                        ui.spacing_mut().item_spacing.x = 5.0;
+                        if vector_icon_button(
+                            ui,
+                            VectorIcon::Close,
+                            egui::vec2(20.0, 20.0),
+                            9.0,
+                            None,
+                            palette.text_muted,
+                        )
+                        .on_hover_text(self.i18n.text("rust.connection.clear_location"))
+                        .clicked()
+                        {
+                            self.reconnect.clear_memorized_location();
+                        }
+                        let loc_color = if self.auto_reconnect && self.auto_rejoin_room {
+                            palette.primary_accent
+                        } else {
+                            palette.text_muted
+                        };
+                        ui.label(
+                            egui::RichText::new(location)
+                                .monospace()
+                                .strong()
+                                .color(loc_color),
+                        );
+                        ui.label(
+                            egui::RichText::new(format!(
+                                "{}:",
+                                self.i18n.text("rust.connection.last_location")
+                            ))
+                            .small()
+                            .color(palette.text_muted),
+                        );
+                    });
+                }
+            });
+        });
+    }
     fn show_connection_profiles_bar(
         &mut self,
         ui: &mut egui::Ui,
@@ -3581,6 +3697,7 @@ impl Desktop {
             .collect();
         options.city_mode = self.city;
         options.classic_js_mode = self.classic_js;
+        options.classic_js_auto_reload = self.classic_js && self.auto_reconnect;
         if self.city {
             for default_url in [
                 "wss://habblet.habbocity.fr/*",
@@ -9714,6 +9831,7 @@ impl eframe::App for Desktop {
             || self.extension_autostart_rx.is_some()
             || !self.extension_uninstall_rx.is_empty()
             || self.doctor_task.is_some()
+            || self.reconnect.has_pending_timers()
             || relaunching;
         if needs_repaint {
             let mut delay = Duration::from_millis(50);
@@ -10304,6 +10422,18 @@ impl Desktop {
             .get("auto_detect")
             .copied()
             .unwrap_or(true);
+        self.auto_reconnect = self
+            .settings
+            .booleans
+            .get("auto_reconnect")
+            .copied()
+            .unwrap_or(false);
+        self.auto_rejoin_room = self
+            .settings
+            .booleans
+            .get("auto_rejoin_room")
+            .copied()
+            .unwrap_or(true);
         self.custom_hotels = self
             .settings
             .values
@@ -10667,6 +10797,8 @@ impl Desktop {
         self.city.hash(&mut h);
         self.classic_js.hash(&mut h);
         self.auto_detect.hash(&mut h);
+        self.auto_reconnect.hash(&mut h);
+        self.auto_rejoin_room.hash(&mut h);
         self.system_proxy.hash(&mut h);
         self.system_proxy_pac.hash(&mut h);
         self.allow_city_helper.hash(&mut h);
@@ -10808,6 +10940,8 @@ impl Desktop {
             ),
             ("always_on_top".into(), self.always_on_top),
             ("auto_detect".into(), self.auto_detect),
+            ("auto_reconnect".into(), self.auto_reconnect),
+            ("auto_rejoin_room".into(), self.auto_rejoin_room),
             ("scheduler_auto_start".into(), self.scheduler_auto_start),
             ("socks_enabled".into(), self.socks_enabled),
             ("origins".into(), self.origins),

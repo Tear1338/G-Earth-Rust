@@ -34,6 +34,7 @@ pub mod packet_safety;
 pub mod packet_tools;
 pub mod parsers;
 mod raw_ip_lease;
+pub mod reconnect;
 pub mod relay;
 pub mod rules;
 pub mod schedule_file;

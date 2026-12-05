@@ -2387,13 +2387,26 @@ fn find_connection_encryption_target(
     Ok((insert_at, p1, p2, None))
 }
 
+fn ws_capture_expr(ws_var: &str, bt_needle: &str, auto_reload_browser: bool) -> String {
+    if !auto_reload_browser {
+        return format!("(this.__gW={ws_var},{ws_var}{bt_needle})");
+    }
+    format!(
+        "(this.__gW={ws_var},(()=>{{try{{if(typeof location!==\"undefined\"&&/^https?:/.test(location.protocol)){{let __gO=0;if(globalThis.__gRT){{clearTimeout(globalThis.__gRT);globalThis.__gRT=null}}{ws_var}.addEventListener(\"open\",()=>{{__gO=Date.now()}});{ws_var}.addEventListener(\"close\",__gE=>{{try{{if(__gE&&__gE.code===1000&&(!__gO||Date.now()-__gO<5000))return;const __gN=Date.now();let __gL=[];try{{__gL=JSON.parse(sessionStorage.getItem(\"__gAutoReloads\")||\"[]\").filter(x=>__gN-x<120000)}}catch{{}}if(__gL.length>=4)return;__gL.push(__gN);try{{sessionStorage.setItem(\"__gAutoReloads\",JSON.stringify(__gL))}}catch{{}}globalThis.__gRT=setTimeout(()=>{{location.reload()}},4000)}}catch{{}}}})}}}}catch{{}}}})(),{ws_var}{bt_needle})"
+    )
+}
+
 /// Patch `Socket.connect()` to:
 /// 1. Expose the live `WebSocket` instance on `this.__gW` (critical on `127_classic-js+`
 ///    where `Socket` stores its WebSocket in an ES `#private` field invisible to `Object.values`).
 /// 2. Remove the client-side `Sec-WebSocket-Protocol: habbo-classic` negotiation requirement
 ///    without breaking `new WebSocket(url, proto)` on `127_classic-js+` (where passing `null`
 ///    throws `SyntaxError` and fails `ws.protocol !== proto`).
-fn patch_websocket_subprotocol_and_capture(source: &str) -> io::Result<String> {
+/// 3. Optionally install a loop-guarded browser auto-reload hook on unexpected WebSocket close.
+fn patch_websocket_subprotocol_and_capture(
+    source: &str,
+    auto_reload_browser: bool,
+) -> io::Result<String> {
     let bt_needle = ".binaryType=\"arraybuffer\"";
     if source.matches(bt_needle).count() == 1 {
         let bt_pos = source.find(bt_needle).unwrap();
@@ -2438,7 +2451,7 @@ fn patch_websocket_subprotocol_and_capture(source: &str) -> io::Result<String> {
                                 );
                                 let bt_full_end = bt_pos + bt_needle.len();
                                 let bt_replacement =
-                                    format!("(this.__gW={ws_var},{ws_var}{bt_needle})");
+                                    ws_capture_expr(ws_var, bt_needle, auto_reload_browser);
                                 out.replace_range(ws_start..bt_full_end, &bt_replacement);
                                 out.replace_range(comma_abs..close_paren_abs, "");
                                 return Ok(out);
@@ -2453,9 +2466,10 @@ fn patch_websocket_subprotocol_and_capture(source: &str) -> io::Result<String> {
             let subproto_needle = format!("=\"{CLASSIC_JS_SUBPROTOCOL}\"");
             if source.matches(&subproto_needle).count() == 1 {
                 let bt_full_end = bt_pos + bt_needle.len();
-                let mut out = String::with_capacity(source.len() + 24);
+                let bt_replacement = ws_capture_expr(ws_var, bt_needle, auto_reload_browser);
+                let mut out = String::with_capacity(source.len() + bt_replacement.len());
                 out.push_str(&source[..ws_start]);
-                out.push_str(&format!("(this.__gW={ws_var},{ws_var}{bt_needle})"));
+                out.push_str(&bt_replacement);
                 out.push_str(&source[bt_full_end..]);
                 return Ok(out.replacen(&subproto_needle, "=null", 1));
             }
@@ -2590,13 +2604,22 @@ fn patch_read_utf_bytes_latin1_fallback(source: &str) -> String {
 /// 3. `ByteArray.readUTFBytes` falls back to `windows-1252` when a string is not valid UTF-8,
 ///    fixing `` accents in legacy ISO-8859-1 extension packets (e.g. G-Presets whispers).
 pub fn patch_launcher_js(source: &str, token_hex: &str) -> io::Result<String> {
+    patch_launcher_js_with_options(source, token_hex, false)
+}
+
+/// Same as [`patch_launcher_js`], with optional browser auto-reload on unexpected WebSocket close.
+pub fn patch_launcher_js_with_options(
+    source: &str,
+    token_hex: &str,
+    auto_reload_browser: bool,
+) -> io::Result<String> {
     if token_hex.len() != 64 || !token_hex.bytes().all(|b| b.is_ascii_hexdigit()) {
         return Err(io::Error::new(
             io::ErrorKind::InvalidInput,
             "invalid Classic HTML5 session token",
         ));
     }
-    let patched_ws = patch_websocket_subprotocol_and_capture(source)?;
+    let patched_ws = patch_websocket_subprotocol_and_capture(source, auto_reload_browser)?;
     let patched_rc4 = patch_rc4_init_expose_sbox(&patched_ws);
 
     let (insert_at, out_param, in_param, sock_field) =
@@ -3753,5 +3776,22 @@ class HabboMessages{constructor(){
                 (7, "P7"),
             ]
         );
+    }
+
+    #[test]
+    fn patch_launcher_js_with_options_injects_browser_auto_reload_only_when_enabled() {
+        let token = "11".repeat(32);
+        let src = r#"var kst="habbo-classic",K1=class{#t=null;connect(e,t){let r=this.resolveUrl(e,t);let a=new WebSocket(r,kst);this.#t=a,a.binaryType="arraybuffer",a.addEventListener("open",()=>{if(a.protocol!==kst){let s="WebSocket subprotocol was not negotiated.";a.close(1002,s);return}})}};var u7e=class{#e=null;#i=null;#n=null;createSocket(){this.#e=new K1}_r036aba9259aca2(e,t){this.#i=e,this.#n=t}get connected(){return this.#e?.connected??!1}};"#;
+        let without = patch_launcher_js_with_options(src, &token, false).unwrap();
+        assert!(!without.contains("__gAutoReloads"));
+        assert!(!without.contains("location.reload()"));
+        assert!(without.contains("this.__gW=a"));
+
+        let with = patch_launcher_js_with_options(src, &token, true).unwrap();
+        assert!(with.contains("__gAutoReloads"));
+        assert!(with.contains("location.reload()"));
+        assert!(with.contains("this.__gW=a"));
+        assert!(with.contains("new WebSocket(r)"));
+        assert!(with.contains("if(!1){"));
     }
 }
