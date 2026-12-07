@@ -2392,7 +2392,7 @@ fn ws_capture_expr(ws_var: &str, bt_needle: &str, auto_reload_browser: bool) -> 
         return format!("(this.__gW={ws_var},{ws_var}{bt_needle})");
     }
     format!(
-        "(this.__gW={ws_var},(()=>{{try{{if(typeof location!==\"undefined\"&&/^https?:/.test(location.protocol)){{let __gO=0;if(globalThis.__gRT){{clearTimeout(globalThis.__gRT);globalThis.__gRT=null}}{ws_var}.addEventListener(\"open\",()=>{{__gO=Date.now()}});{ws_var}.addEventListener(\"close\",__gE=>{{try{{if(__gE&&__gE.code===1000&&(!__gO||Date.now()-__gO<5000))return;const __gN=Date.now();let __gL=[];try{{__gL=JSON.parse(sessionStorage.getItem(\"__gAutoReloads\")||\"[]\").filter(x=>__gN-x<120000)}}catch{{}}if(__gL.length>=4)return;__gL.push(__gN);try{{sessionStorage.setItem(\"__gAutoReloads\",JSON.stringify(__gL))}}catch{{}}globalThis.__gRT=setTimeout(()=>{{location.reload()}},4000)}}catch{{}}}})}}}}catch{{}}}})(),{ws_var}{bt_needle})"
+        "(this.__gW={ws_var},(()=>{{try{{let __gP=globalThis;try{{if(typeof window!==\"undefined\"&&window.parent&&window.parent!==window&&/^https?:/.test(window.parent.location.protocol))__gP=window.parent}}catch{{}}if(__gP.location&&/^https?:/.test(__gP.location.protocol)&&!(typeof location!==\"undefined\"&&/[?&]habbo_air_host=app\\b/.test(location.search))){{let __gO=0;if(globalThis.__gRT){{clearTimeout(globalThis.__gRT);globalThis.__gRT=null}}{ws_var}.addEventListener(\"open\",()=>{{__gO=Date.now()}});{ws_var}.addEventListener(\"close\",__gE=>{{try{{if(__gE&&__gE.code===1000&&(!__gO||Date.now()-__gO<5000))return;const __gN=Date.now(),__gS=__gP.sessionStorage||globalThis.sessionStorage;let __gA=[];try{{__gA=JSON.parse(__gS.getItem(\"__gAutoReloads\")||\"[]\").filter(x=>__gN-x<120000)}}catch{{}}if(__gA.length>=4)return;__gA.push(__gN);try{{__gS.setItem(\"__gAutoReloads\",JSON.stringify(__gA))}}catch{{}}globalThis.__gRT=setTimeout(()=>{{try{{if(globalThis.FlashExternalInterface&&typeof globalThis.FlashExternalInterface.reconnectAfterDisconnect===\"function\"){{globalThis.FlashExternalInterface.reconnectAfterDisconnect();return}}}}catch{{}}__gP.location.reload()}},4000)}}catch{{}}}})}}}}catch{{}}}})(),{ws_var}{bt_needle})"
     )
 }
 
@@ -3789,7 +3789,9 @@ class HabboMessages{constructor(){
 
         let with = patch_launcher_js_with_options(src, &token, true).unwrap();
         assert!(with.contains("__gAutoReloads"));
-        assert!(with.contains("location.reload()"));
+        assert!(with.contains("reconnectAfterDisconnect"));
+        assert!(with.contains("__gP.location.reload()"));
+        assert!(with.contains("habbo_air_host=app"));
         assert!(with.contains("this.__gW=a"));
         assert!(with.contains("new WebSocket(r)"));
         assert!(with.contains("if(!1){"));

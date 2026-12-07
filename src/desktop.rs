@@ -571,6 +571,7 @@ struct Desktop {
     auto_detect: bool,
     auto_reconnect: bool,
     auto_rejoin_room: bool,
+    classic_js_auto_reload: Arc<std::sync::atomic::AtomicBool>,
     reconnect: AutoReconnectState,
     connection_port: String,
     connected_endpoint: Option<String>,
@@ -1351,6 +1352,7 @@ impl Default for Desktop {
             auto_detect: true,
             auto_reconnect: false,
             auto_rejoin_room: true,
+            classic_js_auto_reload: Arc::new(std::sync::atomic::AtomicBool::new(false)),
             reconnect: AutoReconnectState::default(),
             connection_port: "30000".into(),
             connected_endpoint: None,
@@ -3336,11 +3338,17 @@ impl Desktop {
             ui.set_width((ui.available_width()).max(300.0));
             ui.horizontal(|ui| {
                 ui.spacing_mut().item_spacing.x = 10.0;
-                ui.checkbox(
-                    &mut self.auto_reconnect,
-                    self.i18n.text("rust.connection.auto_reconnect"),
-                )
-                .on_hover_text(self.i18n.text("rust.connection.auto_reconnect_hint"));
+                if ui
+                    .checkbox(
+                        &mut self.auto_reconnect,
+                        self.i18n.text("rust.connection.auto_reconnect"),
+                    )
+                    .on_hover_text(self.i18n.text("rust.connection.auto_reconnect_hint"))
+                    .changed()
+                {
+                    self.classic_js_auto_reload
+                        .store(self.auto_reconnect, std::sync::atomic::Ordering::Release);
+                }
                 ui.add_enabled(
                     self.auto_reconnect,
                     egui::Checkbox::new(
@@ -3697,7 +3705,11 @@ impl Desktop {
             .collect();
         options.city_mode = self.city;
         options.classic_js_mode = self.classic_js;
-        options.classic_js_auto_reload = self.classic_js && self.auto_reconnect;
+        self.classic_js_auto_reload.store(
+            self.classic_js && self.auto_reconnect,
+            std::sync::atomic::Ordering::Release,
+        );
+        options.classic_js_auto_reload = self.classic_js_auto_reload.clone();
         if self.city {
             for default_url in [
                 "wss://habblet.habbocity.fr/*",
@@ -10428,6 +10440,8 @@ impl Desktop {
             .get("auto_reconnect")
             .copied()
             .unwrap_or(false);
+        self.classic_js_auto_reload
+            .store(self.auto_reconnect, std::sync::atomic::Ordering::Release);
         self.auto_rejoin_room = self
             .settings
             .booleans

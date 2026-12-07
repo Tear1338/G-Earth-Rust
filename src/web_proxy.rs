@@ -94,7 +94,7 @@ pub struct WebOptions {
     pub hotels: Hotels,
     pub city_mode: bool,
     pub classic_js_mode: bool,
-    pub classic_js_auto_reload: bool,
+    pub classic_js_auto_reload: Arc<AtomicBool>,
     pub classic_js_token: [u8; 32],
     pub allow_city_helper: bool,
     pub city_keys: Option<crate::nitro_city::CityKeys>,
@@ -123,7 +123,7 @@ impl WebOptions {
             hotels: Hotels::beta29(),
             city_mode: false,
             classic_js_mode: false,
-            classic_js_auto_reload: false,
+            classic_js_auto_reload: Arc::new(AtomicBool::new(false)),
             classic_js_token,
             allow_city_helper: false,
             city_keys: None,
@@ -1056,7 +1056,11 @@ impl Handler {
                 .and_then(|v| v.to_str().ok())
                 .is_some_and(|v| v.eq_ignore_ascii_case("gzip"));
             let token_hex = crate::classic_js::token_to_hex(&self.0.options.classic_js_token);
-            let auto_reload = self.0.options.classic_js_auto_reload;
+            let auto_reload = self
+                .0
+                .options
+                .classic_js_auto_reload
+                .load(Ordering::Acquire);
             let result = tokio::task::spawn_blocking(
                 move || -> io::Result<(Vec<u8>, Option<PacketInfoManager>)> {
                     use std::io::Read;
@@ -1095,6 +1099,15 @@ impl Handler {
                     parts.headers.remove("content-encoding");
                     parts.headers.remove("content-md5");
                     parts.headers.remove("digest");
+                    parts.headers.remove("cache-control");
+                    parts.headers.remove("etag");
+                    parts.headers.remove("last-modified");
+                    parts.headers.remove("expires");
+                    parts.headers.remove("age");
+                    parts.headers.insert(
+                        "cache-control",
+                        "no-store, no-cache, must-revalidate".parse().unwrap(),
+                    );
                     parts.headers.insert(
                         "content-length",
                         patched_bytes.len().to_string().parse().unwrap(),
