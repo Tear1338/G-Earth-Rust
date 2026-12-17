@@ -479,146 +479,162 @@ impl StoreUi {
             }
         };
 
-        let header_bg = egui::Color32::from_rgb(0x14, 0x3b, 0x4b);
-        let icon_box_bg = egui::Color32::from_rgb(0x06, 0x0d, 0x11);
+        let header_bg = if palette.habbo_bevel {
+            crate::theme_ui::HABBO_BANNER_BG
+        } else {
+            egui::Color32::from_rgb(0x14, 0x3b, 0x4b)
+        };
+        let icon_box_bg = if palette.habbo_bevel {
+            crate::theme_ui::HABBO_BANNER_BORDER
+        } else {
+            egui::Color32::from_rgb(0x06, 0x0d, 0x11)
+        };
         let banner_h = 72.0;
 
-        egui::Frame::none()
-            .fill(header_bg)
-            .inner_margin(egui::Margin::same(0.0))
-            .show(ui, |ui| {
-                ui.set_width(ui.available_width());
-                ui.horizontal(|ui| {
-                    ui.spacing_mut().item_spacing.x = 0.0;
-                    // Left 72x72 dark icon block
-                    egui::Frame::none().fill(icon_box_bg).show(ui, |ui| {
-                        ui.allocate_ui_with_layout(
-                            egui::vec2(banner_h, banner_h),
-                            egui::Layout::centered_and_justified(egui::Direction::LeftToRight),
-                            |ui| {
-                                let custom_tex = detail_icon_key
+        let header_frame = if palette.habbo_bevel {
+            egui::Frame::none()
+                .fill(header_bg)
+                .stroke(egui::Stroke::new(
+                    2.0_f32,
+                    crate::theme_ui::HABBO_BANNER_BORDER,
+                ))
+                .inner_margin(egui::Margin::same(0.0))
+        } else {
+            egui::Frame::none()
+                .fill(header_bg)
+                .inner_margin(egui::Margin::same(0.0))
+        };
+        header_frame.show(ui, |ui| {
+            ui.set_width(ui.available_width());
+            ui.horizontal(|ui| {
+                ui.spacing_mut().item_spacing.x = 0.0;
+                // Left 72x72 dark icon block
+                egui::Frame::none().fill(icon_box_bg).show(ui, |ui| {
+                    ui.allocate_ui_with_layout(
+                        egui::vec2(banner_h, banner_h),
+                        egui::Layout::centered_and_justified(egui::Direction::LeftToRight),
+                        |ui| {
+                            let custom_tex = detail_icon_key
+                                .as_ref()
+                                .and_then(|(k, _)| self.remote_textures.get(k))
+                                .and_then(|t| t.as_ref());
+                            let overview_tex =
+                                self.overview_icons
                                     .as_ref()
-                                    .and_then(|(k, _)| self.remote_textures.get(k))
-                                    .and_then(|t| t.as_ref());
-                                let overview_tex =
-                                    self.overview_icons
-                                        .as_ref()
-                                        .and_then(|ic| match &self.view {
-                                            StoreView::Recent => ic.clock.as_ref(),
-                                            StoreView::Popular | StoreView::NewReleases => {
-                                                ic.star.as_ref()
-                                            }
-                                            StoreView::Categories | StoreView::Category(_) => {
-                                                ic.idea.as_ref()
-                                            }
-                                            StoreView::Installed => ic.success.as_ref(),
-                                            StoreView::Search => ic.search.as_ref(),
-                                            StoreView::Sources => ic.idea.as_ref(),
-                                            StoreView::Details { .. } => ic.star.as_ref(),
-                                        });
-                                if let Some(tex) = custom_tex.or(overview_tex) {
-                                    ui.add(egui::Image::new((tex.id(), egui::vec2(50.0, 50.0))));
-                                }
-                            },
-                        );
-                    });
+                                    .and_then(|ic| match &self.view {
+                                        StoreView::Recent => ic.clock.as_ref(),
+                                        StoreView::Popular | StoreView::NewReleases => {
+                                            ic.star.as_ref()
+                                        }
+                                        StoreView::Categories | StoreView::Category(_) => {
+                                            ic.idea.as_ref()
+                                        }
+                                        StoreView::Installed => ic.success.as_ref(),
+                                        StoreView::Search => ic.search.as_ref(),
+                                        StoreView::Sources => ic.idea.as_ref(),
+                                        StoreView::Details { .. } => ic.star.as_ref(),
+                                    });
+                            if let Some(tex) = custom_tex.or(overview_tex) {
+                                ui.add(egui::Image::new((tex.id(), egui::vec2(50.0, 50.0))));
+                            }
+                        },
+                    );
+                });
 
-                    ui.add_space(14.0);
-                    ui.vertical(|ui| {
-                        ui.add_space(12.0);
-                        ui.label(
-                            egui::RichText::new(&header_title)
-                                .size(20.0)
-                                .strong()
-                                .color(egui::Color32::WHITE),
-                        );
-                        ui.add_space(2.0);
-                        ui.add(
-                            egui::Label::new(
-                                egui::RichText::new(&header_subtitle)
-                                    .size(12.0)
-                                    .color(egui::Color32::from_rgb(0xd4, 0xe7, 0xef)),
+                ui.add_space(14.0);
+                ui.vertical(|ui| {
+                    ui.add_space(12.0);
+                    ui.label(
+                        egui::RichText::new(&header_title)
+                            .size(20.0)
+                            .strong()
+                            .color(egui::Color32::WHITE),
+                    );
+                    ui.add_space(2.0);
+                    ui.add(
+                        egui::Label::new(
+                            egui::RichText::new(&header_subtitle)
+                                .size(12.0)
+                                .color(egui::Color32::from_rgb(0xd4, 0xe7, 0xef)),
+                        )
+                        .truncate(),
+                    );
+                });
+
+                ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                    ui.add_space(12.0);
+                    if !ready {
+                        ui.spinner();
+                        ui.add_space(6.0);
+                    }
+                    match &self.view {
+                        StoreView::Details { .. } => {}
+                        StoreView::Sources => {
+                            if vector_text_button(
+                                ui,
+                                VectorIcon::ArrowLeft,
+                                egui::Color32::WHITE,
+                                &i18n.text("rust.store.back"),
+                                Some(egui::Color32::WHITE),
+                                Some(egui::Color32::from_rgb(0x1f, 0x55, 0x6b)),
+                                false,
                             )
-                            .truncate(),
-                        );
-                    });
-
-                    ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                        ui.add_space(12.0);
-                        if !ready {
-                            ui.spinner();
-                            ui.add_space(6.0);
+                            .clicked()
+                            {
+                                next_view = Some(self.previous_view.clone());
+                            }
                         }
-                        match &self.view {
-                            StoreView::Details { .. } => {}
-                            StoreView::Sources => {
-                                if vector_text_button(
-                                    ui,
-                                    VectorIcon::ArrowLeft,
-                                    egui::Color32::WHITE,
-                                    &i18n.text("rust.store.back"),
-                                    Some(egui::Color32::WHITE),
-                                    Some(egui::Color32::from_rgb(0x1f, 0x55, 0x6b)),
-                                    false,
+                        StoreView::Installed => {
+                            if ui
+                                .add(
+                                    egui::Button::new(
+                                        egui::RichText::new(i18n.text("ext.store.overview.folder"))
+                                            .color(egui::Color32::WHITE),
+                                    )
+                                    .fill(egui::Color32::from_rgb(0x1f, 0x55, 0x6b)),
                                 )
                                 .clicked()
-                                {
-                                    next_view = Some(self.previous_view.clone());
-                                }
-                            }
-                            StoreView::Installed => {
-                                if ui
-                                    .add(
-                                        egui::Button::new(
-                                            egui::RichText::new(
-                                                i18n.text("ext.store.overview.folder"),
-                                            )
-                                            .color(egui::Color32::WHITE),
-                                        )
-                                        .fill(egui::Color32::from_rgb(0x1f, 0x55, 0x6b)),
-                                    )
-                                    .clicked()
-                                {
-                                    open_folder_requested = true;
-                                }
-                            }
-                            _ => {
-                                let refresh_clicked = ui
-                                    .add_enabled_ui(ready, |ui| {
-                                        vector_icon_button(
-                                            ui,
-                                            VectorIcon::Refresh,
-                                            egui::vec2(26.0, 24.0),
-                                            13.0,
-                                            Some(egui::Color32::from_rgb(0x1f, 0x55, 0x6b)),
-                                            egui::Color32::WHITE,
-                                        )
-                                        .on_hover_text(i18n.text("rust.store.load"))
-                                        .clicked()
-                                    })
-                                    .inner;
-                                if refresh_clicked {
-                                    refresh_requested = true;
-                                }
-                                ui.add_space(4.0);
-                                if ui
-                                    .add(
-                                        egui::Button::new(
-                                            egui::RichText::new(i18n.text("rust.store.sources"))
-                                                .color(egui::Color32::WHITE),
-                                        )
-                                        .fill(egui::Color32::from_rgb(0x1f, 0x55, 0x6b)),
-                                    )
-                                    .on_hover_text(i18n.text("rust.store.sources_tooltip"))
-                                    .clicked()
-                                {
-                                    next_view = Some(StoreView::Sources);
-                                }
+                            {
+                                open_folder_requested = true;
                             }
                         }
-                    });
+                        _ => {
+                            let refresh_clicked = ui
+                                .add_enabled_ui(ready, |ui| {
+                                    vector_icon_button(
+                                        ui,
+                                        VectorIcon::Refresh,
+                                        egui::vec2(26.0, 24.0),
+                                        13.0,
+                                        Some(egui::Color32::from_rgb(0x1f, 0x55, 0x6b)),
+                                        egui::Color32::WHITE,
+                                    )
+                                    .on_hover_text(i18n.text("rust.store.load"))
+                                    .clicked()
+                                })
+                                .inner;
+                            if refresh_clicked {
+                                refresh_requested = true;
+                            }
+                            ui.add_space(4.0);
+                            if ui
+                                .add(
+                                    egui::Button::new(
+                                        egui::RichText::new(i18n.text("rust.store.sources"))
+                                            .color(egui::Color32::WHITE),
+                                    )
+                                    .fill(egui::Color32::from_rgb(0x1f, 0x55, 0x6b)),
+                                )
+                                .on_hover_text(i18n.text("rust.store.sources_tooltip"))
+                                .clicked()
+                            {
+                                next_view = Some(StoreView::Sources);
+                            }
+                        }
+                    }
                 });
             });
+        });
 
         // 2. Quick Links Navigation Bar (clean segmented mode_chip strip matching the active theme)
         egui::Frame::none()
@@ -2711,9 +2727,14 @@ impl StoreUi {
                                     i18n.text("rust.store.install_older"),
                                     HabboBtnStyle::Blue,
                                 ),
-                                InstallStatus::NotInstalled => {
-                                    (i18n.text("ext.store.button.install"), HabboBtnStyle::Blue)
-                                }
+                                InstallStatus::NotInstalled => (
+                                    i18n.text("ext.store.button.install"),
+                                    if palette.habbo_bevel {
+                                        HabboBtnStyle::Green
+                                    } else {
+                                        HabboBtnStyle::Blue
+                                    },
+                                ),
                             };
                             if habbo_forum_button(
                                 ui,

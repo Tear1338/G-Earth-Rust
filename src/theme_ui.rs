@@ -8,10 +8,13 @@ pub enum AppTheme {
     GEarthDark,
     Fluxer,
     Tanji,
+    Habbo,
 }
 
 pub const ACCENT_PRESETS: &[(&str, egui::Color32)] = &[
     ("Fluxer Indigo", egui::Color32::from_rgb(0x46, 0x41, 0xd9)),
+    ("Habbo Steel", egui::Color32::from_rgb(0x37, 0x79, 0x98)),
+    ("Habbo Green", egui::Color32::from_rgb(0x3f, 0x9b, 0x4c)),
     ("Habbo Blue", egui::Color32::from_rgb(0x33, 0x7a, 0xb7)),
     ("Emerald", egui::Color32::from_rgb(0x22, 0xa0, 0x6b)),
     ("Cyan", egui::Color32::from_rgb(0x0e, 0xa5, 0xe9)),
@@ -19,6 +22,20 @@ pub const ACCENT_PRESETS: &[(&str, egui::Color32)] = &[
     ("Rose", egui::Color32::from_rgb(0xe0, 0x4f, 0x7b)),
     ("Amber", egui::Color32::from_rgb(0xe5, 0x9a, 0x1a)),
 ];
+
+// OpenClient / Habbo Classic Illumia chrome tokens (from habbolab/openclient).
+pub const HABBO_TITLE_TOP: egui::Color32 = egui::Color32::from_rgb(0x4b, 0x93, 0xb8);
+pub const HABBO_TITLE_BOT: egui::Color32 = egui::Color32::from_rgb(0x37, 0x79, 0x98);
+pub const HABBO_BANNER_BORDER: egui::Color32 = egui::Color32::from_rgb(0x37, 0x62, 0x75);
+pub const HABBO_BANNER_BG: egui::Color32 = egui::Color32::from_rgb(0x0e, 0x3f, 0x52);
+pub const HABBO_BANNER_SUBTITLE: egui::Color32 = egui::Color32::from_rgb(0xc8, 0xe0, 0xec);
+pub const HABBO_EDGE: egui::Color32 = egui::Color32::from_rgb(0x0b, 0x0b, 0x0b);
+pub const HABBO_TAB_INACTIVE_BG: egui::Color32 = egui::Color32::from_rgb(0xd3, 0xd3, 0xc9);
+pub const HABBO_PLAY_GREEN: egui::Color32 = egui::Color32::from_rgb(0x3f, 0x9b, 0x4c);
+pub const HABBO_PLAY_GREEN_HOVER: egui::Color32 = egui::Color32::from_rgb(0x48, 0xad, 0x56);
+pub const HABBO_CLOSE_RED: egui::Color32 = egui::Color32::from_rgb(0xde, 0x45, 0x37);
+pub const HABBO_CLOSE_RED_HOVER: egui::Color32 = egui::Color32::from_rgb(0xef, 0x5a, 0x4c);
+pub const HABBO_NAV_ACTIVE_INNER: egui::Color32 = egui::Color32::from_rgb(0x63, 0xc5, 0xe9);
 
 pub fn parse_hex_color(raw: &str) -> Option<egui::Color32> {
     let hex = raw.trim().strip_prefix('#').unwrap_or(raw.trim());
@@ -71,14 +88,22 @@ pub struct ThemePalette {
     pub table_row_active: egui::Color32,
     pub table_row_inactive: egui::Color32,
     pub primary_accent: egui::Color32,
+    pub cta_bg: egui::Color32,
     pub danger_accent: egui::Color32,
     pub success_accent: egui::Color32,
     pub warning_accent: egui::Color32,
     pub text_muted: egui::Color32,
+    pub habbo_bevel: bool,
 }
 
 impl AppTheme {
-    pub const ALL: [Self; 4] = [Self::GEarth, Self::GEarthDark, Self::Fluxer, Self::Tanji];
+    pub const ALL: [Self; 5] = [
+        Self::GEarth,
+        Self::GEarthDark,
+        Self::Fluxer,
+        Self::Tanji,
+        Self::Habbo,
+    ];
 
     pub fn name(self) -> &'static str {
         match self {
@@ -86,6 +111,7 @@ impl AppTheme {
             Self::GEarthDark => "G-Earth Dark",
             Self::Fluxer => "Fluxer",
             Self::Tanji => "Tanji",
+            Self::Habbo => "Habbo",
         }
     }
 
@@ -93,6 +119,7 @@ impl AppTheme {
     pub fn extension_theme_name(self) -> &'static str {
         match self {
             Self::Fluxer => "G-Earth Dark",
+            Self::Habbo => "G-Earth",
             other => other.name(),
         }
     }
@@ -100,7 +127,7 @@ impl AppTheme {
     pub fn title(self) -> &'static str {
         match self {
             Self::Tanji => "Tanji",
-            Self::GEarth | Self::GEarthDark | Self::Fluxer => "G-Earth-Rust",
+            Self::GEarth | Self::GEarthDark | Self::Fluxer | Self::Habbo => "G-Earth-Rust",
         }
     }
 
@@ -109,6 +136,7 @@ impl AppTheme {
             Some("G-Earth Dark") => Self::GEarthDark,
             Some("Fluxer") => Self::Fluxer,
             Some("Tanji") => Self::Tanji,
+            Some("Habbo") => Self::Habbo,
             Some("G-Earth") => Self::GEarth,
             _ if dark_mode => Self::GEarthDark,
             _ => Self::GEarth,
@@ -117,6 +145,10 @@ impl AppTheme {
 
     pub fn is_dark(self) -> bool {
         matches!(self, Self::GEarthDark | Self::Fluxer)
+    }
+
+    pub fn is_habbo(self) -> bool {
+        matches!(self, Self::Habbo)
     }
 
     pub fn palette(self) -> ThemePalette {
@@ -144,10 +176,12 @@ impl AppTheme {
                 table_row_active: egui::Color32::WHITE,
                 table_row_inactive: egui::Color32::from_rgb(0xf1, 0xf3, 0xf6),
                 primary_accent: egui::Color32::from_rgb(0x25, 0x6d, 0xb0),
+                cta_bg: egui::Color32::from_rgb(0x25, 0x6d, 0xb0),
                 danger_accent: egui::Color32::from_rgb(0xd1, 0x3b, 0x38),
                 success_accent: egui::Color32::from_rgb(0x1f, 0x8a, 0x4c),
                 warning_accent: egui::Color32::from_rgb(0xc6, 0x73, 0x16),
                 text_muted: egui::Color32::from_rgb(0x5c, 0x66, 0x75),
+                habbo_bevel: false,
             },
             Self::GEarthDark => ThemePalette {
                 titlebar_bg: egui::Color32::from_rgb(0x18, 0x1a, 0x1f),
@@ -168,10 +202,12 @@ impl AppTheme {
                 table_row_active: egui::Color32::from_rgb(0x2a, 0x2f, 0x3a),
                 table_row_inactive: egui::Color32::from_rgb(0x22, 0x25, 0x2d),
                 primary_accent: egui::Color32::from_rgb(0x4c, 0x89, 0xc8),
+                cta_bg: egui::Color32::from_rgb(0x4c, 0x89, 0xc8),
                 danger_accent: egui::Color32::from_rgb(0xd9, 0x4b, 0x4b),
                 success_accent: egui::Color32::from_rgb(0x36, 0xb3, 0x6b),
                 warning_accent: egui::Color32::from_rgb(0xe0, 0x91, 0x32),
                 text_muted: egui::Color32::from_rgb(0x98, 0xa2, 0xb3),
+                habbo_bevel: false,
             },
             Self::Fluxer => ThemePalette {
                 titlebar_bg: egui::Color32::from_rgb(0x11, 0x10, 0x1a),
@@ -192,10 +228,12 @@ impl AppTheme {
                 table_row_active: egui::Color32::from_rgb(0x26, 0x23, 0x3b),
                 table_row_inactive: egui::Color32::from_rgb(0x1d, 0x1b, 0x2c),
                 primary_accent: egui::Color32::from_rgb(0x46, 0x41, 0xd9),
+                cta_bg: egui::Color32::from_rgb(0x46, 0x41, 0xd9),
                 danger_accent: egui::Color32::from_rgb(0xe0, 0x4f, 0x5f),
                 success_accent: egui::Color32::from_rgb(0x34, 0xbe, 0x7b),
                 warning_accent: egui::Color32::from_rgb(0xe5, 0x9a, 0x2b),
                 text_muted: egui::Color32::from_rgb(0x97, 0x93, 0xb8),
+                habbo_bevel: false,
             },
             Self::Tanji => ThemePalette {
                 titlebar_bg: egui::Color32::from_rgb(0xf4, 0xf0, 0xe8),
@@ -216,18 +254,48 @@ impl AppTheme {
                 table_row_active: egui::Color32::WHITE,
                 table_row_inactive: egui::Color32::from_rgb(0xf3, 0xee, 0xe5),
                 primary_accent: egui::Color32::from_rgb(0xc0, 0x76, 0x12),
+                cta_bg: egui::Color32::from_rgb(0xc0, 0x76, 0x12),
                 danger_accent: egui::Color32::from_rgb(0xc9, 0x38, 0x32),
                 success_accent: egui::Color32::from_rgb(0x24, 0x8a, 0x4e),
                 warning_accent: egui::Color32::from_rgb(0xc6, 0x73, 0x16),
                 text_muted: egui::Color32::from_rgb(0x6c, 0x62, 0x54),
+                habbo_bevel: false,
+            },
+            Self::Habbo => ThemePalette {
+                // Exact Habbo Classic / OpenClient tokens (habbolab/openclient).
+                titlebar_bg: egui::Color32::from_rgb(0xe9, 0xe9, 0xe1),
+                content_bg: egui::Color32::from_rgb(0xf4, 0xf4, 0xee),
+                card_bg: egui::Color32::WHITE,
+                outer_border: HABBO_EDGE,
+                group_border: egui::Color32::from_rgb(0xcf, 0xcf, 0xc5),
+                divider: egui::Color32::from_rgb(0xd6, 0xd6, 0xcc),
+                tab_inactive_text: egui::Color32::from_rgb(0x4f, 0x54, 0x58),
+                tab_hover_bg: egui::Color32::from_rgb(0xdc, 0xdc, 0xd2),
+                tab_active_bg: egui::Color32::from_rgb(0xf4, 0xf4, 0xee),
+                tab_active_text: egui::Color32::from_rgb(0x1b, 0x1d, 0x1f),
+                tab_active_border: egui::Color32::from_rgb(0xa7, 0xa7, 0x9c),
+                table_header_bg: egui::Color32::from_rgb(0xec, 0xec, 0xe4),
+                table_header_text: egui::Color32::from_rgb(0x4f, 0x54, 0x58),
+                table_row_alt_bg: egui::Color32::from_rgb(0xf8, 0xf8, 0xf3),
+                table_row_blue: egui::Color32::from_rgb(0xd4, 0xe6, 0xef),
+                table_row_active: egui::Color32::WHITE,
+                table_row_inactive: egui::Color32::from_rgb(0xef, 0xef, 0xe9),
+                primary_accent: HABBO_TITLE_BOT,
+                cta_bg: HABBO_PLAY_GREEN,
+                danger_accent: HABBO_CLOSE_RED,
+                success_accent: HABBO_PLAY_GREEN,
+                warning_accent: egui::Color32::from_rgb(0xc9, 0x7b, 0x18),
+                text_muted: egui::Color32::from_rgb(0x5a, 0x5f, 0x63),
+                habbo_bevel: true,
             },
         };
         if let Some(accent) = custom_accent {
             p.primary_accent = accent;
+            p.cta_bg = accent;
             p.table_row_blue = if self.is_dark() {
                 blend_color(p.card_bg, accent, 0.22)
             } else {
-                blend_color(egui::Color32::WHITE, accent, 0.12)
+                blend_color(egui::Color32::WHITE, accent, 0.14)
             };
         }
         p
@@ -254,8 +322,14 @@ impl AppTheme {
             accent
         };
         let text = p.tab_active_text;
-        let ctrl_border = p.group_border;
-        let ctrl_hover_border = if is_dark {
+        let ctrl_border = if p.habbo_bevel {
+            HABBO_EDGE
+        } else {
+            p.group_border
+        };
+        let ctrl_hover_border = if p.habbo_bevel {
+            HABBO_EDGE
+        } else if is_dark {
             blend_color(p.group_border, egui::Color32::WHITE, 0.22)
         } else {
             blend_color(p.group_border, egui::Color32::BLACK, 0.22)
@@ -285,6 +359,12 @@ impl AppTheme {
                 egui::Color32::from_rgb(0xe8, 0xdf, 0xd0),
                 egui::Color32::WHITE,
             ),
+            Self::Habbo => (
+                egui::Color32::from_rgb(0xf3, 0xf3, 0xf3),
+                egui::Color32::WHITE,
+                egui::Color32::from_rgb(0xd6, 0xd6, 0xd0),
+                egui::Color32::WHITE,
+            ),
         };
 
         v.window_fill = p.card_bg;
@@ -297,28 +377,40 @@ impl AppTheme {
         } else {
             accent
         };
-        v.window_rounding = egui::Rounding::same(8.0);
+        v.window_rounding = egui::Rounding::same(if p.habbo_bevel { 7.0 } else { 8.0 });
         v.window_stroke = egui::Stroke::new(1.0_f32, p.outer_border);
         v.window_shadow = egui::epaint::Shadow {
-            offset: egui::vec2(0.0, 4.0),
-            blur: 14.0,
+            offset: egui::vec2(0.0, if p.habbo_bevel { 2.0 } else { 4.0 }),
+            blur: if p.habbo_bevel { 10.0 } else { 14.0 },
             spread: 0.0,
-            color: egui::Color32::from_black_alpha(if is_dark { 90 } else { 32 }),
+            color: egui::Color32::from_black_alpha(if is_dark {
+                90
+            } else if p.habbo_bevel {
+                64
+            } else {
+                32
+            }),
         };
         v.popup_shadow = egui::epaint::Shadow {
             offset: egui::vec2(0.0, 3.0),
             blur: 10.0,
             spread: 0.0,
-            color: egui::Color32::from_black_alpha(if is_dark { 84 } else { 28 }),
+            color: egui::Color32::from_black_alpha(if is_dark { 84 } else { 36 }),
         };
-        v.selection.bg_fill = if is_dark {
+        v.selection.bg_fill = if p.habbo_bevel {
+            if custom_accent.is_some() {
+                blend_color(egui::Color32::WHITE, accent, 0.28)
+            } else {
+                blend_color(egui::Color32::WHITE, HABBO_NAV_ACTIVE_INNER, 0.42)
+            }
+        } else if is_dark {
             blend_color(p.card_bg, accent, 0.45)
         } else {
             blend_color(egui::Color32::WHITE, accent, 0.20)
         };
         v.selection.stroke = egui::Stroke::new(1.0_f32, focus);
 
-        let ctrl_rounding = egui::Rounding::same(4.0);
+        let ctrl_rounding = egui::Rounding::same(if p.habbo_bevel { 5.0 } else { 4.0 });
         v.widgets.noninteractive.bg_fill = p.content_bg;
         v.widgets.noninteractive.bg_stroke = egui::Stroke::new(1.0_f32, p.divider);
         v.widgets.noninteractive.fg_stroke = egui::Stroke::new(1.0_f32, text);
@@ -519,7 +611,7 @@ impl ThemeLogos {
     pub fn large(&self, theme: AppTheme) -> Option<&egui::TextureHandle> {
         match theme {
             AppTheme::Tanji => self.tanji_large.as_ref(),
-            AppTheme::GEarth | AppTheme::GEarthDark | AppTheme::Fluxer => {
+            AppTheme::GEarth | AppTheme::GEarthDark | AppTheme::Fluxer | AppTheme::Habbo => {
                 self.gearth_large.as_ref()
             }
         }
@@ -529,7 +621,7 @@ impl ThemeLogos {
     pub fn small(&self, theme: AppTheme) -> Option<&egui::TextureHandle> {
         match theme {
             AppTheme::Tanji => self.tanji_small.as_ref(),
-            AppTheme::GEarth | AppTheme::GEarthDark | AppTheme::Fluxer => {
+            AppTheme::GEarth | AppTheme::GEarthDark | AppTheme::Fluxer | AppTheme::Habbo => {
                 self.gearth_small.as_ref()
             }
         }
@@ -575,6 +667,94 @@ pub fn section_heading(ui: &mut egui::Ui, label: &str, palette: ThemePalette) {
     );
 }
 
+fn paint_habbo_bevel_button(
+    ui: &mut egui::Ui,
+    label: &str,
+    base_fill: egui::Color32,
+    hover_fill: egui::Color32,
+    min_size: egui::Vec2,
+    enabled: bool,
+) -> egui::Response {
+    let font = egui::FontId::proportional(13.0);
+    let fg = if enabled {
+        contrasting_fg(base_fill)
+    } else {
+        egui::Color32::from_rgb(0x5a, 0x5f, 0x63)
+    };
+    let galley = ui.painter().layout_no_wrap(label.to_owned(), font, fg);
+    let desired = egui::vec2(
+        (galley.size().x + 24.0).max(min_size.x),
+        (galley.size().y + 10.0).max(min_size.y),
+    );
+    let sense = if enabled {
+        egui::Sense::click()
+    } else {
+        egui::Sense::hover()
+    };
+    let (rect, response) = ui.allocate_exact_size(desired, sense);
+    if ui.is_rect_visible(rect) {
+        let fill = if !enabled {
+            egui::Color32::from_rgb(0xd6, 0xd6, 0xd0)
+        } else if response.is_pointer_button_down_on() {
+            blend_color(base_fill, egui::Color32::BLACK, 0.14)
+        } else if response.hovered() {
+            hover_fill
+        } else {
+            base_fill
+        };
+        let rounding = egui::Rounding::same(5.0);
+        ui.painter()
+            .rect(rect, rounding, fill, egui::Stroke::new(1.0_f32, HABBO_EDGE));
+        // Classic Habbo / OpenClient inset top sheen + bottom 2px bevel shade
+        let inner = rect.shrink(1.0);
+        if enabled && !response.is_pointer_button_down_on() {
+            ui.painter().line_segment(
+                [
+                    egui::pos2(inner.left() + 3.0, inner.top() + 0.5),
+                    egui::pos2(inner.right() - 3.0, inner.top() + 0.5),
+                ],
+                egui::Stroke::new(1.0_f32, egui::Color32::from_white_alpha(64)),
+            );
+            let shade = egui::Rect::from_min_max(
+                egui::pos2(inner.left() + 1.0, inner.bottom() - 2.5),
+                egui::pos2(inner.right() - 1.0, inner.bottom()),
+            );
+            ui.painter().rect_filled(
+                shade,
+                egui::Rounding {
+                    nw: 0.0,
+                    ne: 0.0,
+                    sw: 3.5,
+                    se: 3.5,
+                },
+                egui::Color32::from_black_alpha(46),
+            );
+        }
+        let text_pos = egui::pos2(
+            rect.center().x - galley.size().x * 0.5,
+            rect.center().y - galley.size().y * 0.5 - 0.5,
+        );
+        if enabled && fg == egui::Color32::WHITE {
+            let shadow = ui.painter().layout_no_wrap(
+                label.to_owned(),
+                egui::FontId::proportional(13.0),
+                egui::Color32::from_black_alpha(80),
+            );
+            ui.painter().galley(
+                text_pos + egui::vec2(0.0, 1.0),
+                shadow,
+                egui::Color32::from_black_alpha(80),
+            );
+        }
+        ui.painter().galley(text_pos, galley, fg);
+    }
+    if enabled {
+        response.on_hover_cursor(egui::CursorIcon::PointingHand)
+    } else {
+        response
+    }
+}
+
 /// Filled primary call-to-action button using the active theme accent and auto-contrasted ink.
 pub fn primary_button(
     ui: &mut egui::Ui,
@@ -583,7 +763,16 @@ pub fn primary_button(
     min_size: egui::Vec2,
     enabled: bool,
 ) -> egui::Response {
-    let fill = palette.primary_accent;
+    if palette.habbo_bevel {
+        let base = palette.cta_bg;
+        let hover = if base == HABBO_PLAY_GREEN {
+            HABBO_PLAY_GREEN_HOVER
+        } else {
+            blend_color(base, egui::Color32::WHITE, 0.12)
+        };
+        return paint_habbo_bevel_button(ui, label, base, hover, min_size, enabled);
+    }
+    let fill = palette.cta_bg;
     let fg = contrasting_fg(fill);
     ui.add_enabled(
         enabled,
@@ -605,6 +794,16 @@ pub fn danger_button(
     palette: ThemePalette,
     min_size: egui::Vec2,
 ) -> egui::Response {
+    if palette.habbo_bevel {
+        return paint_habbo_bevel_button(
+            ui,
+            label,
+            palette.danger_accent,
+            HABBO_CLOSE_RED_HOVER,
+            min_size,
+            true,
+        );
+    }
     let fill = palette.danger_accent;
     let fg = contrasting_fg(fill);
     ui.add(
@@ -637,24 +836,55 @@ pub fn mode_chip(
     let (rect, response) = ui.allocate_exact_size(desired, egui::Sense::click());
     if ui.is_rect_visible(rect) {
         let is_dark = ui.visuals().dark_mode;
-        let fill = if selected {
-            palette.primary_accent
-        } else if response.hovered() {
-            palette.tab_hover_bg
-        } else if is_dark {
-            blend_color(palette.card_bg, egui::Color32::WHITE, 0.04)
+        if palette.habbo_bevel {
+            let fill = if selected {
+                palette.primary_accent
+            } else if response.hovered() {
+                egui::Color32::WHITE
+            } else {
+                egui::Color32::from_rgb(0xf3, 0xf3, 0xf3)
+            };
+            ui.painter().rect(
+                rect,
+                egui::Rounding::same(5.0),
+                fill,
+                egui::Stroke::new(1.0_f32, HABBO_EDGE),
+            );
+            let inner = rect.shrink(1.0);
+            let shade = egui::Rect::from_min_max(
+                egui::pos2(inner.left() + 1.0, inner.bottom() - 2.0),
+                egui::pos2(inner.right() - 1.0, inner.bottom()),
+            );
+            ui.painter().rect_filled(
+                shade,
+                egui::Rounding {
+                    nw: 0.0,
+                    ne: 0.0,
+                    sw: 3.0,
+                    se: 3.0,
+                },
+                egui::Color32::from_black_alpha(if selected { 40 } else { 28 }),
+            );
         } else {
-            palette.content_bg
-        };
-        let stroke = if selected {
-            egui::Stroke::new(1.0_f32, palette.primary_accent)
-        } else if response.hovered() {
-            egui::Stroke::new(1.0_f32, palette.outer_border)
-        } else {
-            egui::Stroke::new(1.0_f32, palette.divider)
-        };
-        ui.painter()
-            .rect(rect, egui::Rounding::same(4.0), fill, stroke);
+            let fill = if selected {
+                palette.primary_accent
+            } else if response.hovered() {
+                palette.tab_hover_bg
+            } else if is_dark {
+                blend_color(palette.card_bg, egui::Color32::WHITE, 0.04)
+            } else {
+                palette.content_bg
+            };
+            let stroke = if selected {
+                egui::Stroke::new(1.0_f32, palette.primary_accent)
+            } else if response.hovered() {
+                egui::Stroke::new(1.0_f32, palette.outer_border)
+            } else {
+                egui::Stroke::new(1.0_f32, palette.divider)
+            };
+            ui.painter()
+                .rect(rect, egui::Rounding::same(4.0), fill, stroke);
+        }
         let text_pos = egui::pos2(
             rect.center().x - galley.size().x * 0.5,
             rect.center().y - galley.size().y * 0.5,
@@ -698,7 +928,7 @@ pub fn icon_action(
     }
 }
 
-/// Titlebar pill switch: left-click toggles Light/Dark, right-click cycles Fluxer/Tanji.
+/// Titlebar pill switch: left-click toggles Light/Dark, right-click cycles Fluxer/Tanji/Habbo.
 pub fn dark_mode_pill_switch(
     ui: &mut egui::Ui,
     theme: &mut AppTheme,
@@ -713,17 +943,20 @@ pub fn dark_mode_pill_switch(
             AppTheme::GEarthDark
         };
     } else if response.secondary_clicked() {
-        *theme = if *theme == AppTheme::Fluxer {
-            AppTheme::Tanji
-        } else {
-            AppTheme::Fluxer
+        *theme = match *theme {
+            AppTheme::Fluxer => AppTheme::Tanji,
+            AppTheme::Tanji => AppTheme::Habbo,
+            _ => AppTheme::Fluxer,
         };
     }
     if ui.is_rect_visible(rect) {
         let radius = rect.height() * 0.5;
         let is_dark = theme.is_dark();
+        let is_habbo = theme.is_habbo();
         let bg = if *theme == AppTheme::Fluxer {
             custom_accent.unwrap_or(egui::Color32::from_rgb(0x55, 0x50, 0xe6))
+        } else if is_habbo {
+            custom_accent.unwrap_or(HABBO_PLAY_GREEN)
         } else if is_dark {
             custom_accent
                 .map(|c| blend_color(egui::Color32::from_rgb(0x32, 0x36, 0x42), c, 0.50))
@@ -733,14 +966,16 @@ pub fn dark_mode_pill_switch(
         } else {
             egui::Color32::from_rgb(0xc8, 0xd0, 0xdc)
         };
-        let border = if is_dark {
+        let border = if is_habbo {
+            HABBO_EDGE
+        } else if is_dark {
             blend_color(bg, egui::Color32::WHITE, 0.25)
         } else {
             blend_color(bg, egui::Color32::BLACK, 0.16)
         };
         ui.painter()
             .rect(rect, radius, bg, egui::Stroke::new(1.0_f32, border));
-        let knob_x = if is_dark {
+        let knob_x = if is_dark || is_habbo {
             rect.right() - radius
         } else {
             rect.left() + radius
@@ -750,6 +985,13 @@ pub fn dark_mode_pill_switch(
             radius - 3.5,
             egui::Color32::WHITE,
         );
+        if is_habbo {
+            ui.painter().circle_stroke(
+                egui::pos2(knob_x, rect.center().y),
+                radius - 3.5,
+                egui::Stroke::new(1.0_f32, HABBO_EDGE),
+            );
+        }
     }
     response.on_hover_cursor(egui::CursorIcon::PointingHand)
 }
@@ -775,8 +1017,8 @@ pub fn tab_button(
     let (rect, response) = ui.allocate_exact_size(desired, egui::Sense::click());
     if ui.is_rect_visible(rect) {
         let rounding = egui::Rounding {
-            nw: 5.0,
-            ne: 5.0,
+            nw: if p.habbo_bevel { 6.0 } else { 5.0 },
+            ne: if p.habbo_bevel { 6.0 } else { 5.0 },
             sw: 0.0,
             se: 0.0,
         };
@@ -784,15 +1026,19 @@ pub fn tab_button(
             p.tab_active_bg
         } else if response.hovered() {
             p.tab_hover_bg
+        } else if p.habbo_bevel {
+            HABBO_TAB_INACTIVE_BG
         } else {
             egui::Color32::TRANSPARENT
         };
         if fill != egui::Color32::TRANSPARENT {
             ui.painter().rect_filled(rect, rounding, fill);
         }
-        if selected {
+        if selected || p.habbo_bevel {
             let stroke = egui::Stroke::new(1.0_f32, p.tab_active_border);
             ui.painter().rect_stroke(rect, rounding, stroke);
+        }
+        if selected {
             // Crisp 2px accent indicator across the top edge of the active tab
             let accent_bar = egui::Rect::from_min_max(
                 egui::pos2(rect.left() + 4.0, rect.top() + 0.5),
@@ -808,6 +1054,216 @@ pub fn tab_button(
         ui.painter().galley(text_pos, galley, text_color);
     }
     response.on_hover_cursor(egui::CursorIcon::PointingHand)
+}
+
+/// Draw the crisp isometric Habbo cube emblem (from openclient `.oc-mark`).
+pub fn draw_habbo_cube_mark(painter: &egui::Painter, rect: egui::Rect) {
+    let cx = rect.center().x;
+    let cy = rect.center().y;
+    let rx = rect.width() * 0.44;
+    let ry = rect.height() * 0.25;
+    let h = rect.height() * 0.44;
+
+    let top = egui::pos2(cx, cy - h * 0.5 - ry * 0.65);
+    let left = egui::pos2(cx - rx, cy - h * 0.15);
+    let right = egui::pos2(cx + rx, cy - h * 0.15);
+    let mid = egui::pos2(cx, cy + ry * 0.45);
+    let bot_left = egui::pos2(cx - rx, cy + h * 0.55);
+    let bot_right = egui::pos2(cx + rx, cy + h * 0.55);
+    let bot = egui::pos2(cx, cy + h * 0.55 + ry * 0.85);
+
+    let outline = egui::Stroke::new(1.0_f32, HABBO_EDGE);
+    // Top face (#f3f3ee)
+    painter.add(egui::Shape::convex_polygon(
+        vec![top, right, mid, left],
+        egui::Color32::from_rgb(0xf3, 0xf3, 0xee),
+        outline,
+    ));
+    // Left face (#9fc2d6)
+    painter.add(egui::Shape::convex_polygon(
+        vec![left, mid, bot, bot_left],
+        egui::Color32::from_rgb(0x9f, 0xc2, 0xd6),
+        outline,
+    ));
+    // Right face (#377998)
+    painter.add(egui::Shape::convex_polygon(
+        vec![mid, right, bot_right, bot],
+        HABBO_TITLE_BOT,
+        outline,
+    ));
+}
+
+/// Render the two-tier Habbo Classic / OpenClient window chrome:
+/// 1. Steel-blue gradient top bar (`#4b93b8` -> `#377998`) with isometric cube mark & status pill.
+/// 2. Deep-teal Habbo header banner (`#0e3f52` inside `#376275` bevel) with title & subtitle.
+pub fn draw_habbo_banner(
+    ui: &mut egui::Ui,
+    window_label: &str,
+    section_title: &str,
+    section_subtitle: &str,
+    badge_icon: Option<VectorIcon>,
+    status_pill: Option<(&str, egui::Color32)>,
+) {
+    let full_w = ui.available_width();
+    // 1. Steel-blue Habbo window bar (24px)
+    let (bar_rect, _) = ui.allocate_exact_size(egui::vec2(full_w, 24.0), egui::Sense::hover());
+    if ui.is_rect_visible(bar_rect) {
+        let painter = ui.painter();
+        // Smooth 6-band vertical gradient from #4b93b8 to #377998
+        let steps = 6usize;
+        let band_h = bar_rect.height() / steps as f32;
+        for i in 0..steps {
+            let t = i as f32 / (steps - 1) as f32;
+            let c = blend_color(HABBO_TITLE_TOP, HABBO_TITLE_BOT, t);
+            let y0 = bar_rect.top() + i as f32 * band_h;
+            let y1 = if i + 1 == steps {
+                bar_rect.bottom()
+            } else {
+                y0 + band_h + 0.5
+            };
+            painter.rect_filled(
+                egui::Rect::from_min_max(
+                    egui::pos2(bar_rect.left(), y0),
+                    egui::pos2(bar_rect.right(), y1),
+                ),
+                egui::Rounding::ZERO,
+                c,
+            );
+        }
+        // Subtle top white sheen + crisp 1px #0b0b0b bottom border
+        painter.line_segment(
+            [
+                egui::pos2(bar_rect.left(), bar_rect.top() + 0.5),
+                egui::pos2(bar_rect.right(), bar_rect.top() + 0.5),
+            ],
+            egui::Stroke::new(1.0_f32, egui::Color32::from_white_alpha(58)),
+        );
+        painter.line_segment(
+            [
+                egui::pos2(bar_rect.left(), bar_rect.bottom() - 0.5),
+                egui::pos2(bar_rect.right(), bar_rect.bottom() - 0.5),
+            ],
+            egui::Stroke::new(1.0_f32, HABBO_EDGE),
+        );
+        // Centered bold white window title with 1px dark drop shadow
+        let title_font = egui::FontId::proportional(12.5);
+        let shadow = painter.layout_no_wrap(
+            window_label.to_owned(),
+            title_font.clone(),
+            egui::Color32::from_black_alpha(110),
+        );
+        let galley =
+            painter.layout_no_wrap(window_label.to_owned(), title_font, egui::Color32::WHITE);
+        let pos = egui::pos2(
+            bar_rect.center().x - galley.size().x * 0.5,
+            bar_rect.center().y - galley.size().y * 0.5,
+        );
+        painter.galley(
+            pos + egui::vec2(0.0, 1.0),
+            shadow,
+            egui::Color32::from_black_alpha(110),
+        );
+        painter.galley(pos, galley, egui::Color32::WHITE);
+
+        // Optional right-aligned Habbo status pill
+        if let Some((pill_text, pill_color)) = status_pill {
+            let pfont = egui::FontId::proportional(10.5);
+            let pfg = contrasting_fg(pill_color);
+            let pgalley = painter.layout_no_wrap(pill_text.to_owned(), pfont, pfg);
+            let pw = pgalley.size().x + 14.0;
+            let ph = 16.0;
+            let prect = egui::Rect::from_min_size(
+                egui::pos2(bar_rect.right() - pw - 8.0, bar_rect.center().y - ph * 0.5),
+                egui::vec2(pw, ph),
+            );
+            painter.rect(
+                prect,
+                egui::Rounding::same(4.0),
+                pill_color,
+                egui::Stroke::new(1.0_f32, HABBO_EDGE),
+            );
+            painter.galley(
+                egui::pos2(
+                    prect.center().x - pgalley.size().x * 0.5,
+                    prect.center().y - pgalley.size().y * 0.5,
+                ),
+                pgalley,
+                pfg,
+            );
+        }
+    }
+
+    // 2. Deep-teal Habbo header banner (#376275 2px outer bevel + #0e3f52 inner fill)
+    let (ban_rect, _) = ui.allocate_exact_size(egui::vec2(full_w, 46.0), egui::Sense::hover());
+    if ui.is_rect_visible(ban_rect) {
+        let painter = ui.painter();
+        painter.rect_filled(ban_rect, egui::Rounding::ZERO, HABBO_BANNER_BORDER);
+        let inner = ban_rect.shrink2(egui::vec2(2.0, 2.0));
+        painter.rect_filled(inner, egui::Rounding::ZERO, HABBO_BANNER_BG);
+        // Subtle architectural diagonal stripes (openclient wired_box_lines accent)
+        let stripe_stroke = egui::Stroke::new(1.0_f32, egui::Color32::from_white_alpha(14));
+        let mut sx = inner.left() - 24.0;
+        while sx < inner.right() + 24.0 {
+            painter.line_segment(
+                [
+                    egui::pos2(sx, inner.bottom()),
+                    egui::pos2(sx + 28.0, inner.top()),
+                ],
+                stripe_stroke,
+            );
+            sx += 48.0;
+        }
+        painter.line_segment(
+            [
+                egui::pos2(ban_rect.left(), ban_rect.bottom() - 0.5),
+                egui::pos2(ban_rect.right(), ban_rect.bottom() - 0.5),
+            ],
+            egui::Stroke::new(1.0_f32, HABBO_EDGE),
+        );
+
+        // Left icon emblem (isometric Habbo cube or framed badge)
+        let icon_rect = egui::Rect::from_min_size(
+            egui::pos2(inner.left() + 12.0, inner.center().y - 14.0),
+            egui::vec2(28.0, 28.0),
+        );
+        if let Some(icon) = badge_icon {
+            painter.rect(
+                icon_rect,
+                egui::Rounding::same(5.0),
+                egui::Color32::from_rgb(0x1f, 0x55, 0x6b),
+                egui::Stroke::new(1.0_f32, HABBO_EDGE),
+            );
+            draw_vector_icon(painter, icon_rect.shrink(6.0), icon, egui::Color32::WHITE);
+        } else {
+            draw_habbo_cube_mark(painter, icon_rect);
+        }
+
+        let text_x = icon_rect.right() + 12.0;
+        let title_galley = painter.layout_no_wrap(
+            section_title.to_owned(),
+            egui::FontId::proportional(15.5),
+            egui::Color32::WHITE,
+        );
+        let sub_galley = painter.layout_no_wrap(
+            section_subtitle.to_owned(),
+            egui::FontId::proportional(11.5),
+            HABBO_BANNER_SUBTITLE,
+        );
+        let total_h = title_galley.size().y + sub_galley.size().y + 1.0;
+        let top_y = inner.center().y - total_h * 0.5;
+        painter.galley(
+            egui::pos2(text_x, top_y),
+            title_galley,
+            egui::Color32::WHITE,
+        );
+        if !section_subtitle.is_empty() {
+            painter.galley(
+                egui::pos2(text_x, top_y + 18.0),
+                sub_galley,
+                HABBO_BANNER_SUBTITLE,
+            );
+        }
+    }
 }
 
 /// Crisp DPI-independent vector icons drawn directly via `egui::Painter`

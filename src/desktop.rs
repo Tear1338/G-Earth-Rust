@@ -38,10 +38,10 @@ use std::{
     time::{Duration, Instant, SystemTime},
 };
 use theme_ui::{
-    apply_app_style, danger_button, dark_mode_pill_switch, format_hex_color, group_box,
-    icon_action, mode_chip, parse_hex_color, parse_interval_spec, primary_button, section_heading,
-    tab_button, vector_icon_button, vector_text_button, AppTheme, ThemeLogos, VectorIcon,
-    ACCENT_PRESETS,
+    apply_app_style, danger_button, dark_mode_pill_switch, draw_habbo_banner, format_hex_color,
+    group_box, icon_action, mode_chip, parse_hex_color, parse_interval_spec, primary_button,
+    section_heading, tab_button, vector_icon_button, vector_text_button, AppTheme, ThemeLogos,
+    VectorIcon, ACCENT_PRESETS,
 };
 
 // Both lazy prediction caches count against the capture byte budget.
@@ -216,6 +216,23 @@ mod window_icon_tests {
             egui::Color32::from_rgb(0x46, 0x41, 0xd9)
         );
         assert_eq!(AppTheme::Fluxer.extension_theme_name(), "G-Earth Dark");
+        assert_eq!(
+            AppTheme::from_settings(Some("Habbo"), false),
+            AppTheme::Habbo
+        );
+        assert!(!AppTheme::Habbo.visuals().dark_mode);
+        assert!(AppTheme::Habbo.palette().habbo_bevel);
+        assert_eq!(
+            AppTheme::Habbo.palette().primary_accent,
+            egui::Color32::from_rgb(0x37, 0x79, 0x98)
+        );
+        assert_eq!(
+            AppTheme::Habbo.palette().cta_bg,
+            egui::Color32::from_rgb(0x3f, 0x9b, 0x4c)
+        );
+        assert_eq!(AppTheme::Habbo.extension_theme_name(), "G-Earth");
+        assert_eq!(parse_cli_theme("habbo"), Some(AppTheme::Habbo));
+        assert_eq!(parse_cli_theme("openclient"), Some(AppTheme::Habbo));
         let custom = egui::Color32::from_rgb(0x22, 0xa0, 0x6b);
         assert_eq!(
             super::parse_hex_color(&super::format_hex_color(custom)),
@@ -278,6 +295,7 @@ fn parse_cli_theme(raw: &str) -> Option<AppTheme> {
     match raw.trim().to_ascii_lowercase().as_str() {
         "tanji" => Some(AppTheme::Tanji),
         "fluxer" => Some(AppTheme::Fluxer),
+        "habbo" | "openclient" => Some(AppTheme::Habbo),
         "dark" | "g-earth dark" | "gearth-dark" => Some(AppTheme::GEarthDark),
         "light" | "g-earth" | "gearth" => Some(AppTheme::GEarth),
         _ => None,
@@ -8760,6 +8778,66 @@ impl eframe::App for Desktop {
             ctx.send_viewport_cmd(egui::ViewportCommand::Title(desired_title.clone()));
             self.last_window_title = desired_title;
         }
+        if self.theme.is_habbo() {
+            let (state_text, state_color) = self.connection_state_display();
+            let (sec_title, sec_sub, sec_icon) = match self.tab {
+                Tab::Connection => (
+                    self.i18n.text("tab.connection"),
+                    self.connected_endpoint
+                        .clone()
+                        .unwrap_or_else(|| self.status.clone()),
+                    None,
+                ),
+                Tab::Injection => (
+                    self.i18n.text("tab.injection"),
+                    format!("{} history entries", self.injection_history.entries().len()),
+                    Some(VectorIcon::ArrowRight),
+                ),
+                Tab::Tools => (
+                    self.i18n.text("tab.tools"),
+                    self.i18n.text("rust.tools.packet_format"),
+                    Some(VectorIcon::Gear),
+                ),
+                Tab::Scheduler => (
+                    self.i18n.text("tab.scheduler"),
+                    format!("{} active", self.scheduler.jobs.len()),
+                    Some(VectorIcon::Play),
+                ),
+                Tab::Extensions => (
+                    self.i18n.text("tab.extensions"),
+                    format!("{} installed", self.known_installed_extensions.len()),
+                    None,
+                ),
+                Tab::Extra => (
+                    self.i18n.text("tab.extra"),
+                    self.status.clone(),
+                    Some(VectorIcon::Sparkle),
+                ),
+                Tab::Info => (
+                    self.i18n.text("tab.info"),
+                    gearth_rust::update_checker::current_build_tag().to_owned(),
+                    None,
+                ),
+                Tab::Logger => (
+                    self.i18n.text("rust.logger.title"),
+                    format!("{} / {}", self.logs.len(), self.total),
+                    Some(VectorIcon::Search),
+                ),
+            };
+            egui::TopBottomPanel::top("habbo_header")
+                .frame(egui::Frame::none().inner_margin(egui::Margin::same(0.0)))
+                .show(ctx, |ui| {
+                    ui.spacing_mut().item_spacing = egui::vec2(0.0, 0.0);
+                    draw_habbo_banner(
+                        ui,
+                        app_brand,
+                        &sec_title,
+                        &sec_sub,
+                        sec_icon,
+                        Some((&state_text, state_color)),
+                    );
+                });
+        }
         egui::TopBottomPanel::top("tabs")
             .frame(
                 egui::Frame::none()
@@ -9790,6 +9868,23 @@ impl eframe::App for Desktop {
                     } else {
                         if logger_ctx.input(|i| i.viewport().close_requested()) {
                             open = false;
+                        }
+                        if theme.is_habbo() {
+                            let (state_text, state_color) = self.connection_state_display();
+                            let count_sub = format!("{} / {}", self.logs.len(), self.total);
+                            egui::TopBottomPanel::top("habbo_logger_header")
+                                .frame(egui::Frame::none().inner_margin(egui::Margin::same(0.0)))
+                                .show(logger_ctx, |ui| {
+                                    ui.spacing_mut().item_spacing = egui::vec2(0.0, 0.0);
+                                    draw_habbo_banner(
+                                        ui,
+                                        &title,
+                                        &title,
+                                        &count_sub,
+                                        Some(VectorIcon::Search),
+                                        Some((&state_text, state_color)),
+                                    );
+                                });
                         }
                         egui::CentralPanel::default().show(logger_ctx, |ui| {
                             if self.developer_mode_confirmation {
