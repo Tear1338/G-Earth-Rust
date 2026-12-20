@@ -122,7 +122,32 @@ cargo run --release --bin gearth-rust -- encode '{h:123}{i:42}{s:"hello"}'
 cargo run --release --bin gearth-rust -- relay 127.0.0.1:1234 test-server.example:30000
 ```
 
-Desktop CLI flags: `-c / --connect <flash|html5|classic-js|origins|unity|nitro|city>`, `--host <HOST>`, `--port <PORT>`, `-t / --theme <light|dark|fluxer|tanji>`, `-d / --debug`.
+Desktop CLI flags: `-c / --connect <flash|html5|classic-js|origins|unity|nitro|city>`, `--host <HOST>`, `--port <PORT>`, `-t / --theme <light|dark|fluxer|tanji|habbo>`, `-d / --debug`.
+
+---
+
+## Agent Skill (AI Script & Extension Toolkit)
+
+This repository bundles an [Agent Skills](https://agentskills.io)-compatible skill ([`skills/gearth-rust`](skills/gearth-rust/SKILL.md)) for **Claude Code, Codex, Gemini CLI, Antigravity, and Cursor**. It teaches coding agents everything about G-Earth-Rust (extension host protocol, Classic HTML5, EVA_WIRE/WEDGIE packets, G-Python threading & `Outbox`, auto-reconnect, custom stores) and includes stdlib Python 3.9+ helper tools (`scaffold.py`, `fake_gearth.py`, `packet_tool.py`) plus a tested G-Python project template.
+
+```bash
+python scripts/install_skills.py
+python scripts/validate_skills.py
+```
+
+Or run the bundled tools directly:
+
+```bash
+# Scaffold a full G-Python extension (or add --single-file for a 1-file quick script)
+python skills/gearth-rust/scripts/scaffold.py --title "Room Helper" --dest ./room-helper
+
+# Test any extension offline against a mock G-Earth-Rust host
+python skills/gearth-rust/scripts/fake_gearth.py --run "python -m room_helper -p {port}" --intercept '{out:Chat}{s:"!ping"}{i:0}{i:-1}'
+
+# Encode/decode packets, query Sulek, or inspect a Classic HTML5 bundle/ASAR
+python skills/gearth-rust/scripts/packet_tool.py encode '{out:Chat}{s:"hello"}{i:0}{i:-1}'
+python skills/gearth-rust/scripts/packet_tool.py sulek Chat
+```
 
 ---
 
