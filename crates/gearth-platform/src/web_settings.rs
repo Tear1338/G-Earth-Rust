@@ -10,7 +10,12 @@ use std::{
 use windows_sys::Win32::{
     Foundation::{ERROR_FILE_NOT_FOUND, ERROR_SUCCESS},
     Networking::WinInet::{
-        InternetSetOptionW, INTERNET_OPTION_REFRESH, INTERNET_OPTION_SETTINGS_CHANGED,
+        InternetSetOptionW, INTERNET_OPTION_PER_CONNECTION_OPTION, INTERNET_OPTION_REFRESH,
+        INTERNET_OPTION_SETTINGS_CHANGED, INTERNET_PER_CONN_AUTOCONFIG_URL,
+        INTERNET_PER_CONN_FLAGS, INTERNET_PER_CONN_OPTIONW, INTERNET_PER_CONN_OPTIONW_0,
+        INTERNET_PER_CONN_OPTION_LISTW, INTERNET_PER_CONN_PROXY_BYPASS,
+        INTERNET_PER_CONN_PROXY_SERVER, PROXY_TYPE_AUTO_PROXY_URL, PROXY_TYPE_DIRECT,
+        PROXY_TYPE_PROXY,
     },
     System::Registry::{
         RegCloseKey, RegDeleteValueW, RegOpenKeyExW, RegQueryValueExW, RegSetValueExW, HKEY,
@@ -118,6 +123,116 @@ impl Key {
             return Err(io::Error::from_raw_os_error(code as i32));
         }
         Ok(())
+    }
+}
+fn decode_reg_sz(value: &Value) -> String {
+    if value.kind != REG_SZ || value.bytes.len() < 2 {
+        return String::new();
+    }
+    let units: Vec<u16> = (0..value.bytes.len() / 2)
+        .map(|i| u16::from_le_bytes([value.bytes[i * 2], value.bytes[i * 2 + 1]]))
+        .take_while(|&u| u != 0)
+        .collect();
+    String::from_utf16_lossy(&units)
+}
+fn decode_reg_dword(value: &Value) -> u32 {
+    if value.kind != REG_DWORD || value.bytes.len() < 4 {
+        return 0;
+    }
+    u32::from_le_bytes([
+        value.bytes[0],
+        value.bytes[1],
+        value.bytes[2],
+        value.bytes[3],
+    ])
+}
+/// Synchronize Windows' binary `Connections\DefaultConnectionSettings` blob via WinINET's
+/// `INTERNET_OPTION_PER_CONNECTION_OPTION` so Chromium/Edge/WinHTTP immediately honor PAC or
+/// proxy changes even on fresh Windows machines where PAC was never enabled before.
+fn sync_wininet_from_key(key: &Key) {
+    let proxy_enabled = key
+        .read("ProxyEnable")
+        .ok()
+        .flatten()
+        .is_some_and(|v| decode_reg_dword(&v) != 0);
+    let proxy_server = key
+        .read("ProxyServer")
+        .ok()
+        .flatten()
+        .map(|v| decode_reg_sz(&v))
+        .unwrap_or_default();
+    let proxy_override = key
+        .read("ProxyOverride")
+        .ok()
+        .flatten()
+        .map(|v| decode_reg_sz(&v))
+        .unwrap_or_default();
+    let auto_config_url = key
+        .read("AutoConfigURL")
+        .ok()
+        .flatten()
+        .map(|v| decode_reg_sz(&v))
+        .unwrap_or_default();
+
+    let mut flags = PROXY_TYPE_DIRECT;
+    if proxy_enabled && !proxy_server.trim().is_empty() {
+        flags |= PROXY_TYPE_PROXY;
+    }
+    if !auto_config_url.trim().is_empty() {
+        flags |= PROXY_TYPE_AUTO_PROXY_URL;
+    }
+
+    let mut pac_wide = wide(&auto_config_url);
+    let mut server_wide = wide(&proxy_server);
+    let mut bypass_wide = wide(&proxy_override);
+
+    let mut options = Vec::with_capacity(4);
+    options.push(INTERNET_PER_CONN_OPTIONW {
+        dwOption: INTERNET_PER_CONN_FLAGS,
+        Value: INTERNET_PER_CONN_OPTIONW_0 { dwValue: flags },
+    });
+    options.push(INTERNET_PER_CONN_OPTIONW {
+        dwOption: INTERNET_PER_CONN_AUTOCONFIG_URL,
+        Value: INTERNET_PER_CONN_OPTIONW_0 {
+            pszValue: if (flags & PROXY_TYPE_AUTO_PROXY_URL) != 0 {
+                pac_wide.as_mut_ptr()
+            } else {
+                std::ptr::null_mut()
+            },
+        },
+    });
+    if (flags & PROXY_TYPE_PROXY) != 0 {
+        options.push(INTERNET_PER_CONN_OPTIONW {
+            dwOption: INTERNET_PER_CONN_PROXY_SERVER,
+            Value: INTERNET_PER_CONN_OPTIONW_0 {
+                pszValue: server_wide.as_mut_ptr(),
+            },
+        });
+        options.push(INTERNET_PER_CONN_OPTIONW {
+            dwOption: INTERNET_PER_CONN_PROXY_BYPASS,
+            Value: INTERNET_PER_CONN_OPTIONW_0 {
+                pszValue: bypass_wide.as_mut_ptr(),
+            },
+        });
+    }
+
+    let mut list = INTERNET_PER_CONN_OPTION_LISTW {
+        dwSize: std::mem::size_of::<INTERNET_PER_CONN_OPTION_LISTW>() as u32,
+        pszConnection: std::ptr::null_mut(),
+        dwOptionCount: options.len() as u32,
+        dwOptionError: 0,
+        pOptions: options.as_mut_ptr(),
+    };
+    unsafe {
+        InternetSetOptionW(
+            std::ptr::null_mut(),
+            INTERNET_OPTION_PER_CONNECTION_OPTION,
+            (&mut list as *mut INTERNET_PER_CONN_OPTION_LISTW).cast(),
+            list.dwSize,
+        );
+    }
+    if (flags & PROXY_TYPE_AUTO_PROXY_URL) == 0 {
+        let _ = key.write("AutoConfigURL", None);
     }
 }
 fn notify() {
@@ -290,6 +405,7 @@ impl ProxyGuard {
             }
         }
         if refresh {
+            sync_wininet_from_key(&key);
             notify();
         }
         Ok(guard)
@@ -316,6 +432,7 @@ impl ProxyGuard {
                 }
             }
             if refresh {
+                sync_wininet_from_key(&key);
                 notify();
             }
         }
@@ -334,6 +451,7 @@ impl ProxyGuard {
                 }
             }
             if self.refresh {
+                sync_wininet_from_key(&key);
                 notify();
             }
         }

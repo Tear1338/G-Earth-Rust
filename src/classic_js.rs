@@ -2417,8 +2417,8 @@ fn patch_websocket_subprotocol_and_capture(
         }
         let ws_var = &source[ws_start..bt_pos];
         if !ws_var.is_empty() {
-            let win_start = ws_start.saturating_sub(260);
-            let win_end = (bt_pos + bt_needle.len() + 260).min(source.len());
+            let win_start = ws_start.saturating_sub(400);
+            let win_end = (bt_pos + bt_needle.len() + 600).min(source.len());
             let before = &source[win_start..ws_start];
             let after = &source[bt_pos + bt_needle.len()..win_end];
 
