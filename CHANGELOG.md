@@ -1,10 +1,11 @@
 # Changelog
 
-## v1.1.32 — Classic HTML5 `Users` per-extension format (QX Scripter compatibility)
+## v1.1.32 — Classic HTML5 QX Scripter fix & Rustbbo connection mode
 
 - Deliver the full native Classic HTML5 `Users` packet (with collectible fields and trailing integer) to extensions that natively parse HTML5 records (starting with `QX Scripter`), while continuing to provide the Flash/beta-29 legacy layout to legacy Java, G-Python, and other beta-29 extensions.
 - Support simultaneous mixed chains of native and legacy extensions in any registration order, preserving avatar edits, collectible edits, additions, removals, and reordering across peers while keeping unmodified packets byte-for-byte identical for Habbo and keeping wire logs/replay in native HTML5 format.
-- Fix Windows GNU `windres` resource compilation in `build.rs` when the repository path contains spaces.
+- Add native **Rustbbo** (`michyaraque/rustbbo`) connection mode (`--connect rustbbo` and Connection tab chip) with direct TLS/WebSocket MITM (`wss://game-*.habbo.com:30001/websocket`, `habbo-classic` subprotocol), scoped `hosts` redirection, cross-platform `rustbbo` process discovery and `[u8; 256]` RC4 S-box scanning, Classic HTML5 packet-identifier fallback, Connection Doctor diagnostics, and a built-in `"Rustbbo (Classic HTML5)"` profile.
+- Fix Windows GNU `windres` resource compilation in `build.rs` when the repository path contains spaces, and fix Rust 1.101.0 `clippy::items_after_test_module` compatibility in `src/packet.rs`.
 
 ## Unreleased — macOS socket coverage
 

@@ -233,6 +233,14 @@ mod window_icon_tests {
         assert_eq!(AppTheme::Habbo.extension_theme_name(), "G-Earth");
         assert_eq!(parse_cli_theme("habbo"), Some(AppTheme::Habbo));
         assert_eq!(parse_cli_theme("openclient"), Some(AppTheme::Habbo));
+        assert_eq!(
+            parse_cli_client_mode("rustbbo"),
+            Some(CliClientMode::Rustbbo)
+        );
+        assert_eq!(
+            parse_cli_client_mode("Rustbbo"),
+            Some(CliClientMode::Rustbbo)
+        );
         let custom = egui::Color32::from_rgb(0x22, 0xa0, 0x6b);
         assert_eq!(
             super::parse_hex_color(&super::format_hex_color(custom)),
@@ -268,6 +276,7 @@ enum CliClientMode {
     Nitro,
     City,
     ClassicJs,
+    Rustbbo,
 }
 
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
@@ -287,6 +296,7 @@ fn parse_cli_client_mode(raw: &str) -> Option<CliClientMode> {
         "nitro" => Some(CliClientMode::Nitro),
         "city" | "habbocity" => Some(CliClientMode::City),
         "html5" | "classic-js" | "classic_js" => Some(CliClientMode::ClassicJs),
+        "rustbbo" => Some(CliClientMode::Rustbbo),
         _ => None,
     }
 }
@@ -568,6 +578,7 @@ struct Desktop {
     unity: bool,
     city: bool,
     classic_js: bool,
+    rustbbo: bool,
     system_proxy: bool,
     system_proxy_pac: bool,
     proxy_guard: Option<gearth_platform::SystemProxyGuard>,
@@ -580,7 +591,7 @@ struct Desktop {
     flash_pid: u32,
     client_processes: Vec<gearth_platform::ClientProcess>,
     attachment_host: String,
-    attachment_pending: Option<Receiver<std::io::Result<gearth_rust::attachment::Attachment>>>,
+    attachment_pending: Option<Receiver<std::io::Result<PendingAttachment>>>,
     attachment_worker: Option<std::thread::JoinHandle<()>>,
     redirect: Option<gearth_rust::attachment::AttachmentRedirect>,
     packet_download: Option<Receiver<std::io::Result<PacketInfoManager>>>,
@@ -612,6 +623,14 @@ struct Desktop {
     last_window_title: String,
     logos: Option<ThemeLogos>,
 }
+enum PendingAttachment {
+    Tcp(gearth_rust::attachment::Attachment),
+    Rustbbo {
+        connection: gearth_rust::rustbbo::RustbboConnection,
+        events: Receiver<Event>,
+    },
+}
+
 struct LogRow {
     message: Message,
     timestamp_ms: Option<u64>,
@@ -1345,6 +1364,7 @@ impl Default for Desktop {
             unity: false,
             city: false,
             classic_js: false,
+            rustbbo: false,
             system_proxy: cfg!(windows),
             system_proxy_pac: cfg!(windows),
             proxy_guard: None,
@@ -1596,13 +1616,22 @@ impl Desktop {
             match pending.try_recv() {
                 Ok(result) => {
                     match result {
-                        Ok(attachment) => {
+                        Ok(PendingAttachment::Tcp(attachment)) => {
                             self.relay = Some(Connection::Tcp(attachment.relay));
                             self.events = Some(attachment.events);
                             self.redirect = Some(attachment.redirect);
                             self.connection_error = None;
                             self.status =
                                 "Waiting for the official client; reconnect Habbo now".into();
+                            self.update_rules();
+                        }
+                        Ok(PendingAttachment::Rustbbo { connection, events }) => {
+                            self.relay = Some(Connection::Rustbbo(Box::new(connection)));
+                            self.events = Some(events);
+                            self.redirect = None;
+                            self.connection_error = None;
+                            self.status =
+                                "Waiting for Rustbbo; launch or reconnect Rustbbo now".into();
                             self.update_rules();
                         }
                         Err(e) => {
@@ -1943,6 +1972,12 @@ impl Desktop {
                                 }
                             }
                         }
+                        if let Some(Connection::Rustbbo(rustbbo)) = &mut self.relay {
+                            if let Err(e) = rustbbo.restore_redirect() {
+                                self.status =
+                                    format!("Connected; redirect restoration failed: {e}");
+                            }
+                        }
                         recheck_doctor_after_events = true;
                     }
                     Event::Identified {
@@ -1959,10 +1994,11 @@ impl Desktop {
                         if self.logger_clear_on_disconnect {
                             clear_log_contents(&mut self.logs, &mut self.logs_bytes);
                         }
-                        let single_session_tcp = matches!(
-                            self.relay.as_ref(),
-                            Some(Connection::Tcp(tcp)) if tcp.is_single_session()
-                        );
+                        let single_session_tcp =
+                            matches!(
+                                self.relay.as_ref(),
+                                Some(Connection::Tcp(tcp)) if tcp.is_single_session()
+                            ) || matches!(self.relay.as_ref(), Some(Connection::Rustbbo(_)));
                         self.reconnect.on_unexpected_disconnect(
                             self.auto_reconnect,
                             self.auto_rejoin_room,
@@ -2070,6 +2106,8 @@ impl Desktop {
                     Unity(gearth_rust::unity_server::UnityScheduleContext),
                     #[cfg(feature = "web")]
                     Nitro(gearth_rust::web_proxy::NitroScheduleContext),
+                    #[cfg(feature = "web")]
+                    Rustbbo(Arc<PacketInfoManager>, String),
                 }
                 let session = match relay {
                     Connection::Tcp(tcp) => tcp
@@ -2083,6 +2121,12 @@ impl Desktop {
                     Connection::Web(proxy) => proxy
                         .schedule_context()
                         .map_or(ScheduleSession::Waiting, ScheduleSession::Nitro),
+                    #[cfg(feature = "web")]
+                    Connection::Rustbbo(rustbbo) => rustbbo
+                        .schedule_metadata()
+                        .map_or(ScheduleSession::Waiting, |(info, version)| {
+                            ScheduleSession::Rustbbo(info, version)
+                        }),
                 };
                 let waiting_for_session =
                     self.i18n.text("rust.scheduler.waiting_session").to_owned();
@@ -2116,6 +2160,8 @@ impl Desktop {
                             ScheduleSession::Nitro(context) => {
                                 (context.packets.as_ref(), &context.version)
                             }
+                            #[cfg(feature = "web")]
+                            ScheduleSession::Rustbbo(info, version) => (info.as_ref(), version),
                         };
                         let packet = match job.resolve_packet(format, info) {
                             Ok(packet) => packet,
@@ -2194,7 +2240,11 @@ impl Desktop {
                         && self.relay.is_none()
                         && self.attachment_pending.is_none()
                     {
-                        self.start_flash_or_origins_attach();
+                        if self.rustbbo {
+                            self.start_rustbbo_attach();
+                        } else {
+                            self.start_flash_or_origins_attach();
+                        }
                     }
                 }
                 ReconnectAction::SendPacket { packet, label } => {
@@ -2307,17 +2357,21 @@ impl Desktop {
                         candidates.push((custom.trim().to_owned(), default_port));
                     }
                     self.attachment_worker = Some(std::thread::spawn(move || {
-                        let _ = send.send(gearth_rust::attachment::Attachment::start_auto_detect(
-                            &candidates,
-                            options,
-                            &path,
-                        ));
+                        let _ = send.send(
+                            gearth_rust::attachment::Attachment::start_auto_detect(
+                                &candidates,
+                                options,
+                                &path,
+                            )
+                            .map(PendingAttachment::Tcp),
+                        );
                     }));
                 } else {
                     self.attachment_worker = Some(std::thread::spawn(move || {
-                        let _ = send.send(gearth_rust::attachment::Attachment::start(
-                            &host, port, options, &path,
-                        ));
+                        let _ = send.send(
+                            gearth_rust::attachment::Attachment::start(&host, port, options, &path)
+                                .map(PendingAttachment::Tcp),
+                        );
                     }));
                 }
             }
@@ -2326,6 +2380,113 @@ impl Desktop {
                 self.connection_error = Some(msg.clone());
                 self.status = msg;
             }
+        }
+    }
+    fn start_rustbbo_attach(&mut self) {
+        self.connection_error = None;
+        self.connected_endpoint = None;
+        #[cfg(target_os = "macos")]
+        if !gearth_platform::is_elevated() {
+            self.start_macos_admin_relaunch(Some("rustbbo"));
+            return;
+        }
+        if !cfg!(target_os = "macos") && !gearth_platform::is_elevated() {
+            self.admin_warning_open = true;
+            self.status = self.i18n.text("alert.adminvalidator.content");
+            return;
+        }
+        if let Err(e) = self.prepare_certificate() {
+            let msg = format!("Certificate setup failed: {e}");
+            self.connection_error = Some(msg.clone());
+            self.status = msg;
+            return;
+        }
+        let socks = match configured_socks(
+            self.socks_enabled,
+            &self.socks_proxy,
+            &self.socks_user,
+            &self.socks_password,
+        ) {
+            Ok(socks) => socks,
+            Err(e) => {
+                let msg = e.to_string();
+                self.connection_error = Some(msg.clone());
+                self.status = msg;
+                return;
+            }
+        };
+        let default_port = gearth_rust::rustbbo::RUSTBBO_DEFAULT_PORT;
+        let auto_detect = self.auto_detect;
+        let port = if auto_detect {
+            default_port
+        } else {
+            match self.connection_port.trim().parse::<u16>() {
+                Ok(port) if port != 0 => port,
+                _ => {
+                    let msg = self.i18n.text("alert.invalidconnection.content");
+                    self.connection_error = Some(msg.clone());
+                    self.status = msg;
+                    return;
+                }
+            }
+        };
+        let host = self.attachment_host.trim().to_owned();
+        if !auto_detect && host.is_empty() {
+            let msg = self.i18n.text("alert.invalidconnection.content");
+            self.connection_error = Some(msg.clone());
+            self.status = msg;
+            return;
+        }
+        let remote_fallback_host = if host.is_empty() {
+            "game-fr.habbo.com".to_owned()
+        } else {
+            host.clone()
+        };
+        self.remote = format!("{remote_fallback_host}:{port}");
+        let mut options = gearth_rust::rustbbo::RustbboOptions::new(self.identity_directory());
+        options.packet_info = self.packet_info.clone();
+        options.upstream_socks = socks;
+        options.packet_safety = Some(self.packet_safety.clone());
+        options.admin_service = Some(self.admin_service.clone());
+        options.extensions = self.extension_host.clone();
+        options.disable_decryption = self.disable_decryption;
+        options.client_pid = self.flash_pid;
+
+        let path = gearth_rust::attachment::HostsRedirect::system_path();
+        let (send, receive) = std::sync::mpsc::channel();
+        self.attachment_pending = Some(receive);
+        self.status = "Resolving hotel and preparing Rustbbo TLS/WSS listener...".into();
+        if auto_detect {
+            let mut candidates = gearth_rust::rustbbo::default_rustbbo_hotels();
+            for custom in &self.custom_hotels {
+                if let Some((h, p)) = custom.rsplit_once(':') {
+                    if let Ok(parsed_port) = p.parse::<u16>() {
+                        candidates.push((h.trim().to_owned(), parsed_port));
+                        continue;
+                    }
+                }
+                candidates.push((custom.trim().to_owned(), default_port));
+            }
+            self.attachment_worker = Some(std::thread::spawn(move || {
+                let _ = send.send(
+                    gearth_rust::rustbbo::RustbboConnection::start_auto_detect(
+                        &candidates,
+                        options,
+                        &path,
+                    )
+                    .map(|(connection, events)| PendingAttachment::Rustbbo { connection, events }),
+                );
+            }));
+        } else {
+            self.attachment_worker = Some(std::thread::spawn(move || {
+                let _ = send.send(
+                    gearth_rust::rustbbo::RustbboConnection::start(&host, port, options, &path)
+                        .map(|(connection, events)| PendingAttachment::Rustbbo {
+                            connection,
+                            events,
+                        }),
+                );
+            }));
         }
     }
     fn connection(&mut self, ui: &mut egui::Ui) {
@@ -2347,8 +2508,9 @@ impl Desktop {
                     section_heading(ui, &self.i18n.text("tab.connection.client"), palette);
                     ui.add_space(4.0);
                     ui.add_enabled_ui(idle, |ui| {
-                        let is_flash = !self.origins && !self.nitro;
-                        let is_origins = self.origins && !self.nitro;
+                        let is_flash = !self.origins && !self.nitro && !self.rustbbo;
+                        let is_rustbbo = !self.origins && !self.nitro && self.rustbbo;
+                        let is_origins = self.origins && !self.nitro && !self.rustbbo;
                         let is_unity = self.nitro && self.unity;
                         let is_nitro = self.nitro && !self.unity && !self.city && !self.classic_js;
                         let is_city = self.nitro && !self.unity && self.city;
@@ -2369,6 +2531,7 @@ impl Desktop {
                                 self.unity = false;
                                 self.city = false;
                                 self.classic_js = false;
+                                self.rustbbo = false;
                                 self.connection_port = "30000".into();
                                 if gearth_rust::attachment::ORIGINS_HOTELS
                                     .contains(&self.attachment_host.as_str())
@@ -2393,7 +2556,41 @@ impl Desktop {
                                 self.unity = false;
                                 self.city = false;
                                 self.classic_js = true;
+                                self.rustbbo = false;
                                 self.attachment_host = "habbo.fi".into();
+                                let _ = self.prepare_certificate();
+                                switched = true;
+                            }
+                            if mode_chip(
+                                ui,
+                                is_rustbbo,
+                                &self.i18n.text("rust.connection.client.rustbbo"),
+                                palette,
+                            )
+                            .on_hover_text(
+                                "Rustbbo native client (https://github.com/michyaraque/rustbbo, wss://game-*.habbo.com:30001)",
+                            )
+                            .clicked()
+                            {
+                                self.origins = false;
+                                self.nitro = false;
+                                self.unity = false;
+                                self.city = false;
+                                self.classic_js = false;
+                                self.rustbbo = true;
+                                self.connection_port = "30001".into();
+                                if gearth_rust::attachment::ORIGINS_HOTELS
+                                    .contains(&self.attachment_host.as_str())
+                                    || self.attachment_host == "habbocity.fr"
+                                    || self.attachment_host == "habbo.fi"
+                                    || self.attachment_host.is_empty()
+                                {
+                                    self.attachment_host = "game-fr.habbo.com".into();
+                                }
+                                self.flash_pid = 0;
+                                if let Ok(procs) = gearth_platform::rustbbo_processes() {
+                                    self.client_processes = procs;
+                                }
                                 let _ = self.prepare_certificate();
                                 switched = true;
                             }
@@ -2410,6 +2607,7 @@ impl Desktop {
                                 self.unity = false;
                                 self.city = false;
                                 self.classic_js = false;
+                                self.rustbbo = false;
                                 self.connection_port = "40001".into();
                                 if gearth_rust::attachment::FLASH_HOTELS
                                     .contains(&self.attachment_host.as_str())
@@ -2433,6 +2631,7 @@ impl Desktop {
                                 self.unity = true;
                                 self.city = false;
                                 self.classic_js = false;
+                                self.rustbbo = false;
                                 switched = true;
                             }
                             if mode_chip(
@@ -2448,6 +2647,7 @@ impl Desktop {
                                 self.unity = false;
                                 self.city = false;
                                 self.classic_js = false;
+                                self.rustbbo = false;
                                 switched = true;
                             }
                             if mode_chip(
@@ -2464,6 +2664,7 @@ impl Desktop {
                                 self.unity = false;
                                 self.city = true;
                                 self.classic_js = false;
+                                self.rustbbo = false;
                                 self.attachment_host = "habbocity.fr".into();
                                 self.allow_city_helper = true;
                                 let _ = self.prepare_certificate();
@@ -2593,6 +2794,8 @@ impl Desktop {
                                     if let Err(e) = self.start_nitro() {
                                         self.status = e.to_string();
                                     }
+                                } else if self.rustbbo {
+                                    self.start_rustbbo_attach();
                                 } else {
                                     self.start_flash_or_origins_attach();
                                 }
@@ -2809,7 +3012,12 @@ impl Desktop {
                             .button(self.i18n.text("rust.connection.refresh"))
                             .clicked()
                         {
-                            match gearth_platform::habbo_processes() {
+                            let result = if self.rustbbo {
+                                gearth_platform::rustbbo_processes()
+                            } else {
+                                gearth_platform::habbo_processes()
+                            };
+                            match result {
                                 Ok(processes) => self.client_processes = processes,
                                 Err(e) => self.status = e.to_string(),
                             }
@@ -2973,6 +3181,7 @@ impl Desktop {
             self.unity,
             self.city,
             self.classic_js,
+            self.rustbbo,
         );
         let req = doctor::DoctorRequest {
             mode,
@@ -3131,6 +3340,7 @@ impl Desktop {
             self.unity,
             self.city,
             self.classic_js,
+            self.rustbbo,
         );
         if self.doctor_task.is_none()
             && self
@@ -3325,6 +3535,7 @@ impl Desktop {
         self.unity = profile.mode == doctor::DoctorMode::Unity;
         self.city = profile.mode == doctor::DoctorMode::City;
         self.classic_js = profile.mode == doctor::DoctorMode::ClassicJs;
+        self.rustbbo = profile.mode == doctor::DoctorMode::Rustbbo;
         if !profile.host.is_empty() {
             self.attachment_host = profile.host.clone();
         }
@@ -3341,7 +3552,7 @@ impl Desktop {
         self.allow_city_helper = profile.allow_city_helper;
         self.city_key_path = profile.city_key_path.clone();
         self.active_profile_name = profile.name.clone();
-        if self.city || self.classic_js {
+        if self.city || self.classic_js || self.rustbbo {
             let _ = self.prepare_certificate();
         }
         self.update_rules();
@@ -3536,6 +3747,7 @@ impl Desktop {
                 self.unity,
                 self.city,
                 self.classic_js,
+                self.rustbbo,
             );
             let profile = doctor::ConnectionProfile {
                 name: name.clone(),
@@ -8757,6 +8969,8 @@ impl eframe::App for Desktop {
                         self.connection_error = Some(e.to_string());
                         self.status = e.to_string();
                     }
+                } else if self.rustbbo {
+                    self.start_rustbbo_attach();
                 } else {
                     self.start_flash_or_origins_attach();
                 }
@@ -10091,6 +10305,7 @@ impl Desktop {
                     self.unity = false;
                     self.city = false;
                     self.classic_js = false;
+                    self.rustbbo = false;
                     self.connection_port = "30000".into();
                 }
                 CliClientMode::Origins => {
@@ -10099,6 +10314,7 @@ impl Desktop {
                     self.unity = false;
                     self.city = false;
                     self.classic_js = false;
+                    self.rustbbo = false;
                     self.connection_port = "40001".into();
                 }
                 CliClientMode::Unity => {
@@ -10107,6 +10323,7 @@ impl Desktop {
                     self.unity = true;
                     self.city = false;
                     self.classic_js = false;
+                    self.rustbbo = false;
                 }
                 CliClientMode::Nitro => {
                     self.origins = false;
@@ -10114,6 +10331,7 @@ impl Desktop {
                     self.unity = false;
                     self.city = false;
                     self.classic_js = false;
+                    self.rustbbo = false;
                 }
                 CliClientMode::City => {
                     self.origins = false;
@@ -10121,6 +10339,7 @@ impl Desktop {
                     self.unity = false;
                     self.city = true;
                     self.classic_js = false;
+                    self.rustbbo = false;
                     self.attachment_host = "habbocity.fr".into();
                     self.allow_city_helper = true;
                 }
@@ -10130,7 +10349,23 @@ impl Desktop {
                     self.unity = false;
                     self.city = false;
                     self.classic_js = true;
+                    self.rustbbo = false;
                     self.attachment_host = "habbo.fi".into();
+                }
+                CliClientMode::Rustbbo => {
+                    self.origins = false;
+                    self.nitro = false;
+                    self.unity = false;
+                    self.city = false;
+                    self.classic_js = false;
+                    self.rustbbo = true;
+                    self.connection_port = "30001".into();
+                    if self.attachment_host.is_empty()
+                        || self.attachment_host == "habbo.fi"
+                        || self.attachment_host == "habbocity.fr"
+                    {
+                        self.attachment_host = "game-fr.habbo.com".into();
+                    }
                 }
             }
             self.launch_args_auto_connect = true;
@@ -10814,6 +11049,12 @@ impl Desktop {
             .get("classic_js")
             .copied()
             .unwrap_or(false);
+        self.rustbbo = self
+            .settings
+            .booleans
+            .get("rustbbo")
+            .copied()
+            .unwrap_or(false);
         self.system_proxy = self
             .settings
             .booleans
@@ -10844,6 +11085,9 @@ impl Desktop {
             self.allow_city_helper = true;
         }
         if self.nitro {
+            self.origins = false;
+            self.rustbbo = false;
+        } else if self.rustbbo {
             self.origins = false;
         }
         let legacy_dark = self
@@ -10905,6 +11149,7 @@ impl Desktop {
         self.unity.hash(&mut h);
         self.city.hash(&mut h);
         self.classic_js.hash(&mut h);
+        self.rustbbo.hash(&mut h);
         self.auto_detect.hash(&mut h);
         self.auto_reconnect.hash(&mut h);
         self.auto_rejoin_room.hash(&mut h);
@@ -11058,6 +11303,7 @@ impl Desktop {
             ("unity".into(), self.unity),
             ("city".into(), self.city),
             ("classic_js".into(), self.classic_js),
+            ("rustbbo".into(), self.rustbbo),
             ("system_proxy".into(), self.system_proxy),
             ("system_proxy_pac".into(), self.system_proxy_pac),
             ("allow_city_helper".into(), self.allow_city_helper),

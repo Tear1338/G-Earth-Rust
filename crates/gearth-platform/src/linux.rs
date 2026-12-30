@@ -9,7 +9,21 @@ fn matches_client(command: &[u8]) -> bool {
         .any(|name| text.contains(name))
 }
 
-pub(super) fn processes_from(root: &Path) -> io::Result<Vec<ClientProcess>> {
+fn matches_rustbbo(command: &[u8]) -> bool {
+    let executable = command.split(|b| *b == 0).next().unwrap_or_default();
+    let path = String::from_utf8_lossy(executable);
+    let name = path
+        .rsplit('/')
+        .next()
+        .unwrap_or(&path)
+        .to_ascii_lowercase();
+    name == "rustbbo" || name.starts_with("rustbbo-")
+}
+
+fn processes_matching(
+    root: &Path,
+    mut matches: impl FnMut(&[u8]) -> bool,
+) -> io::Result<Vec<ClientProcess>> {
     let mut result = Vec::new();
     for entry in fs::read_dir(root)? {
         let entry = entry?;
@@ -22,7 +36,7 @@ pub(super) fn processes_from(root: &Path) -> io::Result<Vec<ClientProcess>> {
         let Ok(command) = fs::read(entry.path().join("cmdline")) else {
             continue;
         };
-        if !matches_client(&command) {
+        if !matches(&command) {
             continue;
         }
         let executable = command.split(|b| *b == 0).next().unwrap_or_default();
@@ -32,6 +46,15 @@ pub(super) fn processes_from(root: &Path) -> io::Result<Vec<ClientProcess>> {
     }
     result.sort_unstable_by_key(|process| process.pid);
     Ok(result)
+}
+
+pub(super) fn processes_from(root: &Path) -> io::Result<Vec<ClientProcess>> {
+    processes_matching(root, matches_client)
+}
+
+#[cfg_attr(not(target_os = "linux"), allow(dead_code))]
+pub(super) fn rustbbo_processes_from(root: &Path) -> io::Result<Vec<ClientProcess>> {
+    processes_matching(root, matches_rustbbo)
 }
 
 use std::net::{Ipv4Addr, Ipv6Addr, SocketAddr, SocketAddrV4, SocketAddrV6};
@@ -214,7 +237,7 @@ pub(super) fn tcp_owner(local: SocketAddr, remote: SocketAddr) -> io::Result<Opt
     tcp_owner_from(root, local, remote, &candidates)
 }
 
-use crate::{find_tables_with_offsets, ScanResult};
+use crate::ScanResult;
 use std::{
     fs::File,
     io::{Read, Seek, SeekFrom},
@@ -248,6 +271,7 @@ fn memory_ranges(maps: &str) -> Vec<(usize, usize)> {
         .collect()
 }
 
+#[cfg_attr(not(target_os = "linux"), allow(dead_code))]
 fn scan_memory(
     file: &mut File,
     ranges: &[(usize, usize)],
@@ -256,6 +280,30 @@ fn scan_memory(
     max_tables: usize,
     max_bytes: usize,
     deadline: Instant,
+) -> io::Result<ScanResult> {
+    scan_memory_kind(
+        file,
+        ranges,
+        address,
+        cancel,
+        max_tables,
+        max_bytes,
+        deadline,
+        crate::Rc4TableKind::FlashU32,
+    )
+}
+
+#[cfg_attr(not(target_os = "linux"), allow(dead_code))]
+#[allow(clippy::too_many_arguments)]
+fn scan_memory_kind(
+    file: &mut File,
+    ranges: &[(usize, usize)],
+    address: usize,
+    cancel: &AtomicBool,
+    max_tables: usize,
+    max_bytes: usize,
+    deadline: Instant,
+    kind: crate::Rc4TableKind,
 ) -> io::Result<ScanResult> {
     if cancel.load(Ordering::Acquire) {
         return Err(io::Error::new(
@@ -297,13 +345,14 @@ fn scan_memory(
             };
             result.bytes_read += read;
             bytes.truncate(read);
-            for (offset, state) in find_tables_with_offsets(&bytes, at) {
+            let (tables, step) = crate::find_tables_for_kind(&bytes, at, kind);
+            for (offset, state) in tables {
                 if seen_states.insert(state) {
                     result.states.push(state);
                     if result.states.len() == max_tables {
                         result.next_address = at
                             .checked_add(offset)
-                            .and_then(|value| value.checked_add(4));
+                            .and_then(|value| value.checked_add(step));
                         return Ok(result);
                     }
                 }
@@ -331,6 +380,43 @@ pub(super) fn scan_from(
     cancel: &AtomicBool,
     max_tables: usize,
 ) -> io::Result<ScanResult> {
+    scan_from_kind(
+        root,
+        pid,
+        address,
+        cancel,
+        max_tables,
+        crate::Rc4TableKind::FlashU32,
+    )
+}
+
+#[cfg(target_os = "linux")]
+pub(super) fn scan_rustbbo_from(
+    root: &Path,
+    pid: u32,
+    address: usize,
+    cancel: &AtomicBool,
+    max_tables: usize,
+) -> io::Result<ScanResult> {
+    scan_from_kind(
+        root,
+        pid,
+        address,
+        cancel,
+        max_tables,
+        crate::Rc4TableKind::Byte256,
+    )
+}
+
+#[cfg(target_os = "linux")]
+fn scan_from_kind(
+    root: &Path,
+    pid: u32,
+    address: usize,
+    cancel: &AtomicBool,
+    max_tables: usize,
+    kind: crate::Rc4TableKind,
+) -> io::Result<ScanResult> {
     if cancel.load(Ordering::Acquire) {
         return Err(io::Error::new(
             io::ErrorKind::Interrupted,
@@ -340,7 +426,7 @@ pub(super) fn scan_from(
     let directory = root.join(pid.to_string());
     let maps = fs::read_to_string(directory.join("maps"))?;
     let mut file = File::open(directory.join("mem"))?;
-    scan_memory(
+    scan_memory_kind(
         &mut file,
         &memory_ranges(&maps),
         address,
@@ -348,6 +434,7 @@ pub(super) fn scan_from(
         max_tables,
         1024 * 1024 * 1024,
         Instant::now() + Duration::from_secs(5),
+        kind,
     )
 }
 

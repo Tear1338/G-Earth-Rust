@@ -1,3 +1,4 @@
+#![allow(clippy::items_after_test_module)]
 use std::borrow::Cow;
 use std::fmt;
 use std::io::{self, Read, Write};

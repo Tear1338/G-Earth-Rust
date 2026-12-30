@@ -37,6 +37,8 @@ mod raw_ip_lease;
 pub mod reconnect;
 pub mod relay;
 pub mod rules;
+#[cfg(feature = "web")]
+pub mod rustbbo;
 pub mod schedule_file;
 pub mod scheduler;
 pub mod settings;

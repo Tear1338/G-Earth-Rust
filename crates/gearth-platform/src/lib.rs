@@ -104,12 +104,81 @@ pub fn tcp_owner(
         Ok(None)
     }
 }
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[cfg_attr(
+    not(any(windows, target_os = "linux", target_os = "macos")),
+    allow(dead_code)
+)]
+pub(crate) enum Rc4TableKind {
+    FlashU32,
+    Byte256,
+}
+
 pub fn find_tables(bytes: &[u8], address: usize) -> Vec<[u8; 256]> {
     find_tables_with_offsets(bytes, address)
         .into_iter()
         .map(|(_, state)| state)
         .collect()
 }
+
+/// Scan raw memory for contiguous 256-byte RC4 S-box permutations (`[u8; 256]`),
+/// as stored by native Rust clients such as Rustbbo (`proto::crypto::Rc4`).
+pub fn find_byte_tables(bytes: &[u8]) -> Vec<[u8; 256]> {
+    find_byte_tables_with_offsets(bytes)
+        .into_iter()
+        .map(|(_, state)| state)
+        .collect()
+}
+
+#[cfg_attr(
+    not(any(windows, target_os = "linux", target_os = "macos")),
+    allow(dead_code)
+)]
+pub(crate) fn find_tables_for_kind(
+    bytes: &[u8],
+    address: usize,
+    kind: Rc4TableKind,
+) -> (Vec<(usize, [u8; 256])>, usize) {
+    match kind {
+        Rc4TableKind::FlashU32 => (find_tables_with_offsets(bytes, address), 4),
+        Rc4TableKind::Byte256 => (find_byte_tables_with_offsets(bytes), 1),
+    }
+}
+
+pub(crate) fn find_byte_tables_with_offsets(bytes: &[u8]) -> Vec<(usize, [u8; 256])> {
+    if bytes.len() < 256 {
+        return Vec::new();
+    }
+    let mut result = Vec::new();
+    let mut seen_states = std::collections::HashSet::new();
+    // 1-based last-seen position of each byte value in `bytes`.
+    let mut last_seen = [0usize; 256];
+    let mut window_start = 0usize;
+    for (pos, &byte) in bytes.iter().enumerate() {
+        let prev = last_seen[byte as usize];
+        if prev > window_start {
+            window_start = prev;
+        }
+        last_seen[byte as usize] = pos + 1;
+        if pos + 1 - window_start == 256 {
+            let start = window_start;
+            let mut state = [0u8; 256];
+            state.copy_from_slice(&bytes[start..start + 256]);
+            // Skip trivial identity/reverse lookup tables [0..255] or [255..0].
+            let is_identity = state.iter().enumerate().all(|(i, &b)| b == i as u8);
+            let is_reverse = state.iter().enumerate().all(|(i, &b)| b == (255 - i) as u8);
+            if !is_identity && !is_reverse && seen_states.insert(state) {
+                result.push((start, state));
+                if result.len() == MAX_TABLES {
+                    break;
+                }
+            }
+            window_start += 1;
+        }
+    }
+    result
+}
+
 #[cfg_attr(not(windows), allow(dead_code))]
 fn find_tables_with_offsets(bytes: &[u8], address: usize) -> Vec<(usize, [u8; 256])> {
     let mut result = Vec::new();
@@ -341,6 +410,27 @@ pub fn habbo_processes() -> io::Result<Vec<ClientProcess>> {
         ))
     }
 }
+pub fn rustbbo_processes() -> io::Result<Vec<ClientProcess>> {
+    #[cfg(windows)]
+    {
+        windows::rustbbo_processes()
+    }
+    #[cfg(target_os = "linux")]
+    {
+        linux::rustbbo_processes_from(std::path::Path::new("/proc"))
+    }
+    #[cfg(target_os = "macos")]
+    {
+        macos::rustbbo_processes()
+    }
+    #[cfg(not(any(windows, target_os = "linux", target_os = "macos")))]
+    {
+        Err(io::Error::new(
+            io::ErrorKind::Unsupported,
+            "automatic Rustbbo process discovery is unavailable on this platform",
+        ))
+    }
+}
 pub fn scan_habbo(pid: u32, cancel: &AtomicBool) -> io::Result<ScanResult> {
     scan_habbo_from(pid, 0, cancel)
 }
@@ -404,6 +494,69 @@ pub fn scan_habbo_from_with_limit(
         ))
     }
 }
+pub fn scan_rustbbo(pid: u32, cancel: &AtomicBool) -> io::Result<ScanResult> {
+    scan_rustbbo_from(pid, 0, cancel)
+}
+/// Resume a bounded read-only Rustbbo `[u8; 256]` RC4 scan at a prior address.
+pub fn scan_rustbbo_from(pid: u32, address: usize, cancel: &AtomicBool) -> io::Result<ScanResult> {
+    scan_rustbbo_from_with_limit(pid, address, cancel, MAX_TABLES)
+}
+/// Resume a Rustbbo `[u8; 256]` RC4 scan, limiting unique tables returned on this page.
+pub fn scan_rustbbo_from_with_limit(
+    pid: u32,
+    address: usize,
+    cancel: &AtomicBool,
+    max_tables: usize,
+) -> io::Result<ScanResult> {
+    if !(1..=MAX_TABLES).contains(&max_tables) {
+        return Err(io::Error::new(
+            io::ErrorKind::InvalidInput,
+            "invalid Rustbbo scan table limit",
+        ));
+    }
+    #[cfg(windows)]
+    {
+        let known = rustbbo_processes()?;
+        if !known.iter().any(|p| p.pid == pid) {
+            return Err(io::Error::new(
+                io::ErrorKind::InvalidInput,
+                "select a running Rustbbo process",
+            ));
+        }
+        windows::scan_rustbbo_limited(pid, cancel, Some((address, usize::MAX)), max_tables)
+    }
+    #[cfg(target_os = "linux")]
+    {
+        let root = std::path::Path::new("/proc");
+        let known = linux::rustbbo_processes_from(root)?;
+        if !known.iter().any(|process| process.pid == pid) {
+            return Err(io::Error::new(
+                io::ErrorKind::InvalidInput,
+                "select a running Rustbbo process",
+            ));
+        }
+        linux::scan_rustbbo_from(root, pid, address, cancel, max_tables)
+    }
+    #[cfg(target_os = "macos")]
+    {
+        let known = rustbbo_processes()?;
+        if !known.iter().any(|process| process.pid == pid) {
+            return Err(io::Error::new(
+                io::ErrorKind::InvalidInput,
+                "select a running Rustbbo process",
+            ));
+        }
+        macos::scan_rustbbo_from(pid, address, cancel, max_tables)
+    }
+    #[cfg(not(any(windows, target_os = "linux", target_os = "macos")))]
+    {
+        let _ = (pid, address, cancel, max_tables);
+        Err(io::Error::new(
+            io::ErrorKind::Unsupported,
+            "automatic Rustbbo memory scanning is unavailable on this platform",
+        ))
+    }
+}
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -451,5 +604,43 @@ mod tests {
         assert_eq!(tables[0][0], words[0] as u8);
         bytes[16..20].copy_from_slice(&words[0].to_le_bytes());
         assert!(find_tables(&bytes, 0).is_empty());
+    }
+
+    #[test]
+    fn finds_contiguous_byte_permutations_for_rustbbo_rc4() {
+        let mut sbox: [u8; 256] = std::array::from_fn(|i| i as u8);
+        let key = b"rustbbo-shared-dh-key";
+        let mut j = 0u8;
+        for i in 0..256 {
+            j = j.wrapping_add(sbox[i]).wrapping_add(key[i % key.len()]);
+            sbox.swap(i, j as usize);
+        }
+        let identity: [u8; 256] = std::array::from_fn(|i| i as u8);
+        let reverse: [u8; 256] = std::array::from_fn(|i| 255 - i as u8);
+        let mut memory = vec![0xAA; 13]; // deliberately unaligned offset
+        memory.extend_from_slice(&identity);
+        memory.extend_from_slice(&[0x55; 7]);
+        memory.extend_from_slice(&reverse);
+        memory.extend_from_slice(&[0x77; 5]);
+        memory.extend_from_slice(&sbox);
+        memory.extend_from_slice(&[0x00, 0x00]); // Rustbbo Rc4 { s, i, j }
+        memory.extend_from_slice(&[0xFF; 11]);
+        memory.extend_from_slice(&sbox); // duplicate must be deduplicated
+        let tables = find_byte_tables(&memory);
+        assert_eq!(tables, vec![sbox]);
+    }
+
+    #[test]
+    fn rejects_invalid_rustbbo_scan_limits_before_process_lookup() {
+        let cancel = AtomicBool::new(false);
+        for limit in [0, MAX_TABLES + 1] {
+            assert_eq!(
+                scan_rustbbo_from_with_limit(0, 0, &cancel, limit)
+                    .err()
+                    .unwrap()
+                    .kind(),
+                io::ErrorKind::InvalidInput
+            );
+        }
     }
 }

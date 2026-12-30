@@ -10,6 +10,17 @@ fn client_name(path: &str) -> Option<&str> {
     }
 }
 
+#[cfg_attr(not(any(target_os = "macos", test)), allow(dead_code))]
+fn rustbbo_client_name(path: &str) -> Option<&str> {
+    let name = path.rsplit('/').next()?;
+    let lower = name.to_ascii_lowercase();
+    if lower == "rustbbo" || lower.starts_with("rustbbo-") {
+        Some(name)
+    } else {
+        None
+    }
+}
+
 #[cfg(target_os = "macos")]
 mod native {
     use super::client_name;
@@ -65,12 +76,20 @@ mod native {
     }
 
     pub(crate) fn processes() -> io::Result<Vec<ClientProcess>> {
+        processes_matching(client_name)
+    }
+
+    pub(crate) fn rustbbo_processes() -> io::Result<Vec<ClientProcess>> {
+        processes_matching(super::rustbbo_client_name)
+    }
+
+    fn processes_matching(matcher: fn(&str) -> Option<&str>) -> io::Result<Vec<ClientProcess>> {
         let mut result = Vec::new();
         for pid in pids()? {
             let Some(path) = executable_path(pid) else {
                 continue;
             };
-            if let Some(name) = client_name(&path) {
+            if let Some(name) = matcher(&path) {
                 result.push(ClientProcess {
                     pid: pid as u32,
                     executable: name.to_owned(),
@@ -92,11 +111,11 @@ mod native {
 }
 
 #[cfg(target_os = "macos")]
-pub(super) use native::processes;
+pub(super) use native::{processes, rustbbo_processes};
 
 #[cfg(target_os = "macos")]
 mod memory {
-    use crate::{find_tables_with_offsets, ScanResult};
+    use crate::{find_tables_for_kind, Rc4TableKind, ScanResult};
     use mach2::{
         kern_return::{KERN_INVALID_ADDRESS, KERN_SUCCESS},
         mach_port::mach_port_deallocate,
@@ -206,6 +225,7 @@ mod memory {
         )))
     }
 
+    #[cfg(test)]
     fn scan_with_limits(
         pid: u32,
         start: usize,
@@ -214,6 +234,29 @@ mod memory {
         max_tables: usize,
         max_bytes: usize,
         max_time: Duration,
+    ) -> io::Result<ScanResult> {
+        scan_with_limits_kind(
+            pid,
+            start,
+            end,
+            cancel,
+            max_tables,
+            max_bytes,
+            max_time,
+            Rc4TableKind::FlashU32,
+        )
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    fn scan_with_limits_kind(
+        pid: u32,
+        start: usize,
+        end: usize,
+        cancel: &AtomicBool,
+        max_tables: usize,
+        max_bytes: usize,
+        max_time: Duration,
+        kind: Rc4TableKind,
     ) -> io::Result<ScanResult> {
         if cancel.load(Ordering::Acquire) {
             return Err(io::Error::new(
@@ -275,12 +318,13 @@ mod memory {
                     };
                     result.bytes_read += read;
                     bytes.truncate(read);
-                    for (offset, state) in find_tables_with_offsets(&bytes, at) {
+                    let (tables, step) = find_tables_for_kind(&bytes, at, kind);
+                    for (offset, state) in tables {
                         if seen.insert(state) {
                             result.states.push(state);
                             if result.states.len() == max_tables {
                                 result.next_address =
-                                    at.checked_add(offset).and_then(|v| v.checked_add(4));
+                                    at.checked_add(offset).and_then(|v| v.checked_add(step));
                                 return Ok(result);
                             }
                         }
@@ -307,7 +351,7 @@ mod memory {
         cancel: &AtomicBool,
         max_tables: usize,
     ) -> io::Result<ScanResult> {
-        scan_with_limits(
+        scan_with_limits_kind(
             pid,
             address,
             usize::MAX,
@@ -315,6 +359,25 @@ mod memory {
             max_tables,
             1024 * 1024 * 1024,
             Duration::from_secs(5),
+            Rc4TableKind::FlashU32,
+        )
+    }
+
+    pub(crate) fn scan_rustbbo_from(
+        pid: u32,
+        address: usize,
+        cancel: &AtomicBool,
+        max_tables: usize,
+    ) -> io::Result<ScanResult> {
+        scan_with_limits_kind(
+            pid,
+            address,
+            usize::MAX,
+            cancel,
+            max_tables,
+            1024 * 1024 * 1024,
+            Duration::from_secs(5),
+            Rc4TableKind::Byte256,
         )
     }
 
@@ -397,7 +460,7 @@ mod memory {
 }
 
 #[cfg(target_os = "macos")]
-pub(super) use memory::scan_from;
+pub(super) use memory::{scan_from, scan_rustbbo_from};
 
 #[cfg(target_os = "macos")]
 mod sockets {
@@ -689,6 +752,15 @@ fn macos_client_names_use_executable_basename() {
     );
     assert_eq!(client_name("/tmp/not-habbo"), None);
     assert_eq!(client_name("/tmp/Habbo Helper"), None);
+    assert_eq!(
+        rustbbo_client_name("/Applications/Rustbbo.app/Contents/MacOS/rustbbo"),
+        Some("rustbbo")
+    );
+    assert_eq!(
+        rustbbo_client_name("/usr/local/bin/rustbbo-macos-arm64"),
+        Some("rustbbo-macos-arm64")
+    );
+    assert_eq!(rustbbo_client_name("/tmp/Habbo"), None);
 }
 
 #[cfg(test)]

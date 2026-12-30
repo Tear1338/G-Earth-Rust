@@ -136,6 +136,13 @@ impl CandidateAccumulator {
         }
     }
 }
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum Rc4ScanTarget {
+    #[default]
+    Flash,
+    Rustbbo,
+}
+
 #[derive(Default)]
 struct Side {
     buffer: Vec<u8>,
@@ -148,6 +155,7 @@ struct Side {
     // Outgoing discovery checks every page for fresh states before the
     // expensive reverse-state pass.
     reverse_phase: bool,
+    shared_state_tried: bool,
     bootstrap_limit: Option<usize>,
     candidates: CandidateAccumulator,
     pending_search: Option<SearchJob>,
@@ -245,8 +253,16 @@ pub struct FlashSession {
     negotiated: bool,
     scan_stats: Option<(usize, usize, bool)>,
     discovery: [Option<DiscoveryTask>; 2],
+    scan_target: Rc4ScanTarget,
+    shared_initial_state: Option<[u8; 256]>,
 }
 impl FlashSession {
+    pub fn for_rustbbo() -> Self {
+        Self {
+            scan_target: Rc4ScanTarget::Rustbbo,
+            ..Self::default()
+        }
+    }
     pub fn feed(&mut self, direction: Direction, bytes: &[u8]) -> io::Result<Vec<DecodedPacket>> {
         let (packets, error) = self.feed_batch(direction, bytes)?;
         match error {
@@ -568,7 +584,14 @@ impl FlashSession {
                     let side = self.side(direction);
                     if side.reader.is_none() && valid && side.buffer.starts_with(&job.sample) {
                         if side.buffer.len() == job.sample.len() {
+                            let initial = job.cipher.state();
                             side.install_verified(*job);
+                            if self.scan_target == Rc4ScanTarget::Rustbbo
+                                && initial.1 == 0
+                                && initial.2 == 0
+                            {
+                                self.shared_initial_state = Some(initial.0);
+                            }
                         } else {
                             side.pending_verification =
                                 Some(VerificationJob::new(job.cipher, side.buffer.clone()));
@@ -643,6 +666,50 @@ impl FlashSession {
         Ok(())
     }
     pub fn discover(&mut self, pid: u32, cancel: &AtomicBool) -> io::Result<()> {
+        let target = self.scan_target;
+        self.discover_with_scanner(cancel, move |address, cancel, table_limit| match target {
+            Rc4ScanTarget::Flash => {
+                let pid = if pid == 0 {
+                    let processes = gearth_platform::habbo_processes()?;
+                    if processes.len() != 1 {
+                        return Err(io::Error::other(
+                            "Unable to identify the connecting client; select the Habbo process before attaching",
+                        ));
+                    }
+                    processes[0].pid
+                } else {
+                    pid
+                };
+                gearth_platform::scan_habbo_from_with_limit(pid, address, cancel, table_limit)
+            }
+            Rc4ScanTarget::Rustbbo => {
+                let pid = if pid == 0 {
+                    let processes = gearth_platform::rustbbo_processes()?;
+                    if processes.len() != 1 {
+                        return Err(io::Error::other(
+                            "Unable to identify the connecting Rustbbo client; select the Rustbbo process before attaching",
+                        ));
+                    }
+                    processes[0].pid
+                } else {
+                    pid
+                };
+                gearth_platform::scan_rustbbo_from_with_limit(pid, address, cancel, table_limit)
+            }
+        })
+    }
+
+    pub(crate) fn discover_with_scanner<F>(
+        &mut self,
+        cancel: &AtomicBool,
+        scanner: F,
+    ) -> io::Result<()>
+    where
+        F: Fn(usize, &AtomicBool, usize) -> io::Result<gearth_platform::ScanResult>
+            + Clone
+            + Send
+            + 'static,
+    {
         if cancel.load(Ordering::Acquire) {
             self.discovery = [None, None];
             self.outgoing.pending_search = None;
@@ -663,13 +730,59 @@ impl FlashSession {
             self.poll_discovery(direction, now)?;
             let index = Self::discovery_index(direction);
             let running = self.discovery[index].is_some();
+            let shared_state = self.shared_initial_state;
+            let is_rustbbo = self.scan_target == Rc4ScanTarget::Rustbbo;
             let side = self.side(direction);
+            if is_rustbbo
+                && !running
+                && side.encrypted
+                && side.reader.is_none()
+                && side.buffer.len() >= 6
+                && side.pending_verification.is_none()
+                && side.pending_search.is_none()
+                && !side.shared_state_tried
+            {
+                if let Some(initial) = shared_state {
+                    side.shared_state_tried = true;
+                    if let Ok(cipher) = Rc4::from_state(initial, 0, 0) {
+                        if validate_frame_lengths(&side.buffer, &cipher, 1, None) {
+                            side.pending_verification =
+                                Some(VerificationJob::new(cipher, side.buffer.clone()));
+                            side.verification_active = true;
+                            side.last_scan = None;
+                            side.waiting = Some(now);
+                            self.poll_discovery(direction, now)?;
+                            continue;
+                        }
+                    }
+                }
+            }
             if !running
                 && side
                     .waiting
                     .is_some_and(|t| now.duration_since(t) > Duration::from_secs(15))
             {
-                return Err(io::Error::new(io::ErrorKind::TimedOut,format!("Flash RC4 discovery timed out; scan {:?}; pending outgoing {} bytes, incoming {} bytes",self.scan_stats,if self.outgoing.reader.is_none(){self.outgoing.buffer.len()}else{0},if self.incoming.reader.is_none(){self.incoming.buffer.len()}else{0})));
+                let label = match self.scan_target {
+                    Rc4ScanTarget::Flash => "Flash",
+                    Rc4ScanTarget::Rustbbo => "Rustbbo",
+                };
+                return Err(io::Error::new(
+                    io::ErrorKind::TimedOut,
+                    format!(
+                        "{label} RC4 discovery timed out; scan {:?}; pending outgoing {} bytes, incoming {} bytes",
+                        self.scan_stats,
+                        if self.outgoing.reader.is_none() {
+                            self.outgoing.buffer.len()
+                        } else {
+                            0
+                        },
+                        if self.incoming.reader.is_none() {
+                            self.incoming.buffer.len()
+                        } else {
+                            0
+                        }
+                    ),
+                ));
             }
             if !running
                 && side.encrypted
@@ -686,14 +799,8 @@ impl FlashSession {
                 } else {
                     gearth_platform::MAX_TABLES
                 };
-                self.start_discovery(direction, move |cancel| {
-                    let pid = if pid == 0 {
-                        let processes = gearth_platform::habbo_processes()?;
-                        if processes.len() != 1 { return Err(io::Error::other("Unable to identify the connecting client; select the Habbo process before attaching")); }
-                        processes[0].pid
-                    } else { pid };
-                    gearth_platform::scan_habbo_from_with_limit(pid, address, cancel, table_limit)
-                })?;
+                let scan = scanner.clone();
+                self.start_discovery(direction, move |cancel| scan(address, cancel, table_limit))?;
             }
         }
         Ok(())

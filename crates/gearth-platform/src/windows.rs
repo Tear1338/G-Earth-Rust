@@ -31,7 +31,12 @@ impl Drop for Handle {
         }
     }
 }
-pub(super) fn processes() -> io::Result<Vec<ClientProcess>> {
+fn is_rustbbo_exe(name: &str) -> bool {
+    let lower = name.to_ascii_lowercase();
+    lower == "rustbbo.exe" || (lower.starts_with("rustbbo-") && lower.ends_with(".exe"))
+}
+
+fn enumerate_processes(mut filter: impl FnMut(&str) -> bool) -> io::Result<Vec<ClientProcess>> {
     // SAFETY: Owned snapshot, initialized structure and checked API results; no borrowed native pointers escape.
     unsafe {
         let raw = CreateToolhelp32Snapshot(TH32CS_SNAPPROCESS, 0);
@@ -50,8 +55,7 @@ pub(super) fn processes() -> io::Result<Vec<ClientProcess>> {
                 .position(|v| *v == 0)
                 .unwrap_or(entry.szExeFile.len());
             let name = String::from_utf16_lossy(&entry.szExeFile[..n]);
-            let lower = name.to_ascii_lowercase();
-            if lower == "habbo.exe" || lower.starts_with("flashplayer") && lower.ends_with(".exe") {
+            if filter(&name) {
                 result.push(ClientProcess {
                     pid: entry.th32ProcessID,
                     executable: name,
@@ -61,6 +65,17 @@ pub(super) fn processes() -> io::Result<Vec<ClientProcess>> {
         }
         Ok(result)
     }
+}
+
+pub(super) fn processes() -> io::Result<Vec<ClientProcess>> {
+    enumerate_processes(|name| {
+        let lower = name.to_ascii_lowercase();
+        lower == "habbo.exe" || (lower.starts_with("flashplayer") && lower.ends_with(".exe"))
+    })
+}
+
+pub(super) fn rustbbo_processes() -> io::Result<Vec<ClientProcess>> {
+    enumerate_processes(is_rustbbo_exe)
 }
 #[cfg(test)]
 fn scan(pid: u32, cancel: &AtomicBool, range: Option<(usize, usize)>) -> io::Result<ScanResult> {
@@ -72,15 +87,33 @@ pub(super) fn scan_limited(
     range: Option<(usize, usize)>,
     max_tables: usize,
 ) -> io::Result<ScanResult> {
-    scan_with_limits(
+    scan_with_limits_kind(
         pid,
         cancel,
         range,
         1024 * 1024 * 1024,
         Duration::from_secs(5),
         max_tables,
+        Rc4TableKind::FlashU32,
     )
 }
+pub(super) fn scan_rustbbo_limited(
+    pid: u32,
+    cancel: &AtomicBool,
+    range: Option<(usize, usize)>,
+    max_tables: usize,
+) -> io::Result<ScanResult> {
+    scan_with_limits_kind(
+        pid,
+        cancel,
+        range,
+        1024 * 1024 * 1024,
+        Duration::from_secs(5),
+        max_tables,
+        Rc4TableKind::Byte256,
+    )
+}
+#[cfg(test)]
 fn scan_with_limits(
     pid: u32,
     cancel: &AtomicBool,
@@ -88,6 +121,25 @@ fn scan_with_limits(
     max_bytes: usize,
     max_time: Duration,
     max_tables: usize,
+) -> io::Result<ScanResult> {
+    scan_with_limits_kind(
+        pid,
+        cancel,
+        range,
+        max_bytes,
+        max_time,
+        max_tables,
+        Rc4TableKind::FlashU32,
+    )
+}
+fn scan_with_limits_kind(
+    pid: u32,
+    cancel: &AtomicBool,
+    range: Option<(usize, usize)>,
+    max_bytes: usize,
+    max_time: Duration,
+    max_tables: usize,
+    kind: Rc4TableKind,
 ) -> io::Result<ScanResult> {
     // SAFETY: Read-only process handle. Every read targets a live, sized Rust allocation;
     // remote addresses are passed to Windows and never dereferenced in Rust.
@@ -170,13 +222,14 @@ fn scan_with_limits(
                     );
                     result.bytes_read += read;
                     bytes.truncate(read);
-                    for (offset, state) in find_tables_with_offsets(&bytes, at) {
+                    let (tables, step) = find_tables_for_kind(&bytes, at, kind);
+                    for (offset, state) in tables {
                         if seen_states.insert(state) {
                             result.states.push(state);
                             if result.states.len() == max_tables {
                                 result.next_address = at
                                     .checked_add(offset)
-                                    .and_then(|value| value.checked_add(4));
+                                    .and_then(|value| value.checked_add(step));
                                 return Ok(result);
                             }
                         }

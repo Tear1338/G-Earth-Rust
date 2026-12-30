@@ -15,6 +15,7 @@ pub enum DoctorMode {
     Nitro,
     City,
     ClassicJs,
+    Rustbbo,
 }
 
 impl DoctorMode {
@@ -24,6 +25,7 @@ impl DoctorMode {
         unity: bool,
         city: bool,
         classic_js: bool,
+        rustbbo: bool,
     ) -> Self {
         if nitro && unity {
             Self::Unity
@@ -33,6 +35,8 @@ impl DoctorMode {
             Self::City
         } else if nitro {
             Self::Nitro
+        } else if rustbbo {
+            Self::Rustbbo
         } else if origins {
             Self::Origins
         } else {
@@ -177,6 +181,7 @@ impl DoctorMode {
             Self::Nitro => "nitro",
             Self::City => "city",
             Self::ClassicJs => "classic_js",
+            Self::Rustbbo => "rustbbo",
         }
     }
 
@@ -188,6 +193,7 @@ impl DoctorMode {
             "nitro" => Some(Self::Nitro),
             "city" | "habbocity" => Some(Self::City),
             "classic_js" | "classic-js" | "html5" => Some(Self::ClassicJs),
+            "rustbbo" => Some(Self::Rustbbo),
             _ => None,
         }
     }
@@ -195,6 +201,19 @@ impl DoctorMode {
 
 pub fn builtin_profiles() -> Vec<ConnectionProfile> {
     vec![
+        ConnectionProfile {
+            name: "Rustbbo (Classic HTML5)".into(),
+            mode: DoctorMode::Rustbbo,
+            host: "game-fr.habbo.com".into(),
+            port: "30001".into(),
+            listen: "127.0.0.1:9090".into(),
+            auto_detect: true,
+            system_proxy: false,
+            system_proxy_pac: true,
+            nitro_urls: String::new(),
+            allow_city_helper: false,
+            city_key_path: String::new(),
+        },
         ConnectionProfile {
             name: "Habbo Classic HTML5 (habbo.fi)".into(),
             mode: DoctorMode::ClassicJs,
@@ -613,6 +632,8 @@ pub fn run_diagnostics(req: DoctorRequest) -> DoctorReport {
         // 3. Target attachment port availability
         let default_port = if req.mode == DoctorMode::Origins {
             40001u16
+        } else if req.mode == DoctorMode::Rustbbo {
+            gearth_rust::rustbbo::RUSTBBO_DEFAULT_PORT
         } else {
             30000u16
         };
@@ -643,7 +664,49 @@ pub fn run_diagnostics(req: DoctorRequest) -> DoctorReport {
         };
         items.push(port_item);
 
-        // 4. macOS Flash client signing check
+        // 4. Local CA certificate check for Rustbbo TLS interception
+        if req.mode == DoctorMode::Rustbbo {
+            let cert_item = match ProxyIdentity::ensure(&req.identity_dir) {
+                Ok(identity) => {
+                    match gearth_platform::certificate_trusted(&identity.certificate_der) {
+                        Ok(true) => {
+                            cert_trusted = true;
+                            DoctorItem {
+                                label_key: "rust.doctor.check.cert",
+                                detail_key: "rust.doctor.cert_ok",
+                                detail_arg: None,
+                                severity: CheckSeverity::Ok,
+                                fix: None,
+                            }
+                        }
+                        Ok(false) => DoctorItem {
+                            label_key: "rust.doctor.check.cert",
+                            detail_key: "rust.doctor.cert_missing",
+                            detail_arg: None,
+                            severity: CheckSeverity::Error,
+                            fix: Some(FixAction::InstallCertificate),
+                        },
+                        Err(err) => DoctorItem {
+                            label_key: "rust.doctor.check.cert",
+                            detail_key: "rust.doctor.cert_error",
+                            detail_arg: Some(err.to_string()),
+                            severity: CheckSeverity::Warn,
+                            fix: Some(FixAction::InstallCertificate),
+                        },
+                    }
+                }
+                Err(err) => DoctorItem {
+                    label_key: "rust.doctor.check.cert",
+                    detail_key: "rust.doctor.cert_error",
+                    detail_arg: Some(err.to_string()),
+                    severity: CheckSeverity::Error,
+                    fix: Some(FixAction::InstallCertificate),
+                },
+            };
+            items.push(cert_item);
+        }
+
+        // 5. macOS Flash client signing check
         #[cfg(target_os = "macos")]
         if req.mode == DoctorMode::Flash {
             if let Ok(status) = gearth_platform::check_macos_flash_client() {
@@ -738,10 +801,20 @@ mod tests {
         let builtins = builtin_profiles();
         assert!(builtins
             .iter()
+            .any(|p| p.mode == DoctorMode::Rustbbo && p.port == "30001"));
+        assert!(builtins
+            .iter()
             .any(|p| p.mode == DoctorMode::City && p.system_proxy_pac));
         assert!(builtins.iter().any(|p| p.mode == DoctorMode::Flash));
         assert!(builtins.iter().any(|p| p.mode == DoctorMode::Origins));
         assert!(builtins.iter().any(|p| p.mode == DoctorMode::Nitro));
+
+        assert_eq!(DoctorMode::parse("rustbbo"), Some(DoctorMode::Rustbbo));
+        assert_eq!(DoctorMode::Rustbbo.as_str(), "rustbbo");
+        assert_eq!(
+            DoctorMode::from_flags(false, false, false, false, false, true),
+            DoctorMode::Rustbbo
+        );
 
         let json = serialize_connection_profiles(&builtins);
         let parsed = parse_connection_profiles(&json);
