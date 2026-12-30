@@ -107,8 +107,8 @@ pub(super) fn scan_rustbbo_limited(
         pid,
         cancel,
         range,
-        1024 * 1024 * 1024,
-        Duration::from_secs(5),
+        4 * 1024 * 1024 * 1024,
+        Duration::from_secs(10),
         max_tables,
         Rc4TableKind::Byte256,
     )
@@ -151,6 +151,15 @@ fn scan_with_limits_kind(
         let process = Handle(raw);
         let mut result = ScanResult::default();
         let mut seen_states = std::collections::HashSet::new();
+        let chunk_stride: usize = match kind {
+            Rc4TableKind::FlashU32 => 65536,
+            Rc4TableKind::Byte256 => 1024 * 1024,
+        };
+        let chunk_overlap: usize = match kind {
+            Rc4TableKind::FlashU32 => 1020,
+            Rc4TableKind::Byte256 => 255,
+        };
+        let mut bytes = Vec::with_capacity(chunk_stride + chunk_overlap);
         let mut address = range.map_or(0, |r| r.0);
         let end = range.map_or(usize::MAX, |r| r.1);
         let deadline = Instant::now() + max_time;
@@ -210,8 +219,8 @@ fn scan_with_limits_kind(
                         result.next_address = Some(at);
                         return Ok(result);
                     }
-                    let size = (limit - at).min(65536 + 1020);
-                    let mut bytes = vec![0u8; size];
+                    let size = (limit - at).min(chunk_stride + chunk_overlap);
+                    bytes.resize(size, 0);
                     let mut read = 0;
                     ReadProcessMemory(
                         process.0,
@@ -234,7 +243,7 @@ fn scan_with_limits_kind(
                             }
                         }
                     }
-                    at = at.saturating_add(65536);
+                    at = at.saturating_add(chunk_stride);
                 }
             }
             address = next;

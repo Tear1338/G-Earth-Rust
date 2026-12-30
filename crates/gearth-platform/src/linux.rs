@@ -313,6 +313,12 @@ fn scan_memory_kind(
     }
     let mut result = ScanResult::default();
     let mut seen_states = std::collections::HashSet::new();
+    let (chunk_stride, chunk_overlap): (usize, usize) = match kind {
+        crate::Rc4TableKind::FlashU32 => (65536, 1020),
+        crate::Rc4TableKind::Byte256 => (1024 * 1024, 255),
+    };
+    let min_table_bytes = chunk_overlap + 1;
+    let mut bytes = Vec::with_capacity(chunk_stride + chunk_overlap);
     for &(start, end) in ranges {
         if end <= address {
             continue;
@@ -329,8 +335,8 @@ fn scan_memory_kind(
                 result.next_address = Some(at);
                 return Ok(result);
             }
-            let size = (end - at).min(65536 + 1020);
-            let mut bytes = vec![0u8; size];
+            let size = (end - at).min(chunk_stride + chunk_overlap);
+            bytes.resize(size, 0);
             let read = match file
                 .seek(SeekFrom::Start(at as u64))
                 .and_then(|_| file.read(&mut bytes))
@@ -338,14 +344,13 @@ fn scan_memory_kind(
                 Ok(read) => read,
                 // Mappings can disappear after /proc/<pid>/maps was read.
                 Err(error) if error.raw_os_error() == Some(5) => {
-                    at = at.saturating_add(65536);
+                    at = at.saturating_add(chunk_stride);
                     continue;
                 }
                 Err(error) => return Err(error),
             };
             result.bytes_read += read;
-            bytes.truncate(read);
-            let (tables, step) = crate::find_tables_for_kind(&bytes, at, kind);
+            let (tables, step) = crate::find_tables_for_kind(&bytes[..read], at, kind);
             for (offset, state) in tables {
                 if seen_states.insert(state) {
                     result.states.push(state);
@@ -358,12 +363,12 @@ fn scan_memory_kind(
                 }
             }
             // Preserve overlap after a short read as well as after a full chunk.
-            let advance = if read >= 1024 {
-                (read - 1020).min(65536)
+            let advance = if read >= min_table_bytes {
+                (read - chunk_overlap).min(chunk_stride)
             } else if read > 0 {
                 read
             } else {
-                65536
+                chunk_stride
             };
             at = at.saturating_add(advance);
         }
@@ -426,14 +431,18 @@ fn scan_from_kind(
     let directory = root.join(pid.to_string());
     let maps = fs::read_to_string(directory.join("maps"))?;
     let mut file = File::open(directory.join("mem"))?;
+    let (max_bytes, max_time) = match kind {
+        crate::Rc4TableKind::FlashU32 => (1024 * 1024 * 1024, Duration::from_secs(5)),
+        crate::Rc4TableKind::Byte256 => (4 * 1024 * 1024 * 1024, Duration::from_secs(10)),
+    };
     scan_memory_kind(
         &mut file,
         &memory_ranges(&maps),
         address,
         cancel,
         max_tables,
-        1024 * 1024 * 1024,
-        Instant::now() + Duration::from_secs(5),
+        max_bytes,
+        Instant::now() + max_time,
         kind,
     )
 }

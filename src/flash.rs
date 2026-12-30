@@ -298,7 +298,17 @@ impl FlashSession {
         }
     }
     fn observe(&mut self, direction: Direction, p: &Packet) {
-        if direction == Direction::ToServer && self.identity.is_none() && p.bytes().len() < 104 {
+        let hello_limit = if self.scan_target == Rc4ScanTarget::Rustbbo {
+            4096
+        } else {
+            104
+        };
+        let is_hello_candidate = if self.scan_target == Rc4ScanTarget::Rustbbo {
+            p.header() == 4000 && p.bytes().len() < hello_limit
+        } else {
+            p.bytes().len() < hello_limit
+        };
+        if direction == Direction::ToServer && self.identity.is_none() && is_hello_candidate {
             let mut hello = p.clone();
             if let (Ok(version), Ok(identifier)) = (hello.read_string(), hello.read_string()) {
                 self.identity = Some(Identity {
@@ -312,7 +322,12 @@ impl FlashSession {
                 let mut packet = p.clone();
                 if packet.read_string().is_ok() {
                     let remaining = packet.remaining();
-                    if p.bytes().len() > 504 && remaining == 1 {
+                    let min_both_len = if self.scan_target == Rc4ScanTarget::Rustbbo {
+                        204
+                    } else {
+                        504
+                    };
+                    if p.bytes().len() > min_both_len && remaining == 1 {
                         let incoming = packet.read_bool().unwrap_or(false);
                         self.outgoing.negotiate();
                         if incoming {
@@ -683,18 +698,50 @@ impl FlashSession {
                 gearth_platform::scan_habbo_from_with_limit(pid, address, cancel, table_limit)
             }
             Rc4ScanTarget::Rustbbo => {
-                let pid = if pid == 0 {
+                if pid != 0 {
+                    gearth_platform::scan_rustbbo_from_with_limit(pid, address, cancel, table_limit)
+                } else {
                     let processes = gearth_platform::rustbbo_processes()?;
-                    if processes.len() != 1 {
+                    if processes.is_empty() {
                         return Err(io::Error::other(
-                            "Unable to identify the connecting Rustbbo client; select the Rustbbo process before attaching",
+                            "No running Rustbbo process found for RC4 key recovery",
                         ));
                     }
-                    processes[0].pid
-                } else {
-                    pid
-                };
-                gearth_platform::scan_rustbbo_from_with_limit(pid, address, cancel, table_limit)
+                    if processes.len() == 1 {
+                        return gearth_platform::scan_rustbbo_from_with_limit(
+                            processes[0].pid,
+                            address,
+                            cancel,
+                            table_limit,
+                        );
+                    }
+                    // When multiple Rustbbo windows are open and socket-owner lookup did
+                    // not isolate a single PID, collect candidate RC4 S-boxes across all
+                    // running Rustbbo processes; FrameValidator matches only the right key.
+                    let mut combined = gearth_platform::ScanResult {
+                        complete: true,
+                        ..Default::default()
+                    };
+                    let mut seen = std::collections::HashSet::new();
+                    for proc in processes {
+                        let remaining = table_limit.saturating_sub(combined.states.len());
+                        if remaining == 0 {
+                            break;
+                        }
+                        if let Ok(scan) = gearth_platform::scan_rustbbo_from_with_limit(
+                            proc.pid, 0, cancel, remaining,
+                        ) {
+                            combined.bytes_read =
+                                combined.bytes_read.saturating_add(scan.bytes_read);
+                            for state in scan.states {
+                                if seen.insert(state) {
+                                    combined.states.push(state);
+                                }
+                            }
+                        }
+                    }
+                    Ok(combined)
+                }
             }
         })
     }

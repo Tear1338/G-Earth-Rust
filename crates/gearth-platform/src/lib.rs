@@ -150,7 +150,7 @@ pub(crate) fn find_byte_tables_with_offsets(bytes: &[u8]) -> Vec<(usize, [u8; 25
         return Vec::new();
     }
     let mut result = Vec::new();
-    let mut seen_states = std::collections::HashSet::new();
+    let mut seen_states: Option<std::collections::HashSet<[u8; 256]>> = None;
     // 1-based last-seen position of each byte value in `bytes`.
     let mut last_seen = [0usize; 256];
     let mut window_start = 0usize;
@@ -167,7 +167,12 @@ pub(crate) fn find_byte_tables_with_offsets(bytes: &[u8]) -> Vec<(usize, [u8; 25
             // Skip trivial identity/reverse lookup tables [0..255] or [255..0].
             let is_identity = state.iter().enumerate().all(|(i, &b)| b == i as u8);
             let is_reverse = state.iter().enumerate().all(|(i, &b)| b == (255 - i) as u8);
-            if !is_identity && !is_reverse && seen_states.insert(state) {
+            if !is_identity
+                && !is_reverse
+                && seen_states
+                    .get_or_insert_with(std::collections::HashSet::new)
+                    .insert(state)
+            {
                 result.push((start, state));
                 if result.len() == MAX_TABLES {
                     break;

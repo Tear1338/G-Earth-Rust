@@ -2007,11 +2007,13 @@ impl Desktop {
                         );
                         if single_session_tcp {
                             finish_single_session_tcp = true;
-                            self.status = if self.auto_reconnect {
-                                self.i18n.text("rust.connection.rearming")
-                            } else {
-                                "Disconnected".into()
-                            };
+                            if self.connection_error.is_none() {
+                                self.status = if self.auto_reconnect {
+                                    self.i18n.text("rust.connection.rearming")
+                                } else {
+                                    "Disconnected".into()
+                                };
+                            }
                         } else {
                             self.status = "Client disconnected; listening".into();
                             // Re-enable the system proxy if it was restored on connect while the
@@ -2056,7 +2058,10 @@ impl Desktop {
                             }
                         }
                     }
-                    Event::Error(e) => self.status = e,
+                    Event::Error(e) => {
+                        self.connection_error = Some(e.clone());
+                        self.status = e;
+                    }
                 }
             }
             relay_events_drained = processed_events < 512;

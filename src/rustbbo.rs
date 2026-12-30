@@ -1467,7 +1467,7 @@ mod tests {
                 Some(CLASSIC_JS_SUBPROTOCOL)
             );
 
-            // 1. Send ClientHello.
+            // 1. Send realistic release-147 ClientHello (194 bytes with all 6 capabilities).
             let mut hello = Packet::new(4000);
             hello
                 .put_string(revision)
@@ -1477,7 +1477,25 @@ mod tests {
                 .put_i32(8)
                 .unwrap()
                 .put_i32(4)
+                .unwrap()
+                .put_i32(6)
+                .unwrap()
+                .put_string("avatar_collectibles")
+                .unwrap()
+                .put_string("paid_name_change")
+                .unwrap()
+                .put_string("pet_inventory_locations")
+                .unwrap()
+                .put_string("private_marketplace_offers")
+                .unwrap()
+                .put_string("room_dimmer_lights")
+                .unwrap()
+                .put_string("trax_playlist_machine_id")
                 .unwrap();
+            assert!(
+                hello.bytes().len() >= 190,
+                "regression guard: ClientHello must exceed Flash's legacy 104-byte cap"
+            );
             ws.send(WsMessage::Binary(hello.bytes().to_vec().into()))
                 .await
                 .unwrap();

@@ -1,5 +1,11 @@
 # Changelog
 
+## v1.1.33 — Fix Rustbbo ClientHello handshake (>104 bytes) & large-heap RC4 scan
+
+- Fix Rustbbo connection dropping with `DISCONNECTED (-3)` after 5 handshake packets: Rustbbo's `ClientHello` (header `4000`) includes 6 protocol capabilities (~194 bytes), which exceeded Flash's legacy 104-byte heuristic in `FlashSession::observe`, preventing RC4 negotiation from activating on `CompleteDiffieHandshake`.
+- Speed up `[u8; 256]` RC4 S-box memory scanning for large `wgpu`-backed `rustbbo` processes (1+ GB private heap) by reading in 1 MiB reused chunks, raising the Rustbbo scan cap to 4 GiB / 10s across Windows/Linux/macOS, lazily allocating deduplication sets, and scanning all running `rustbbo` processes when socket ownership cannot isolate a single PID.
+- Preserve `Event::Error` messages in the desktop status bar instead of immediately overwriting them with `"Disconnected"`.
+
 ## v1.1.32 — Classic HTML5 QX Scripter fix & Rustbbo connection mode
 
 - Deliver the full native Classic HTML5 `Users` packet (with collectible fields and trailing integer) to extensions that natively parse HTML5 records (starting with `QX Scripter`), while continuing to provide the Flash/beta-29 legacy layout to legacy Java, G-Python, and other beta-29 extensions.

@@ -268,6 +268,12 @@ mod memory {
         let deadline = Instant::now() + max_time;
         let mut result = ScanResult::default();
         let mut seen = HashSet::new();
+        let (chunk_stride, chunk_overlap): (usize, usize) = match kind {
+            Rc4TableKind::FlashU32 => (65536, 1020),
+            Rc4TableKind::Byte256 => (1024 * 1024, 255),
+        };
+        let min_table_bytes = chunk_overlap + 1;
+        let mut bytes = Vec::with_capacity(chunk_stride + chunk_overlap);
         let mut address = start;
         while address < end {
             if cancel.load(Ordering::Acquire) {
@@ -298,8 +304,8 @@ mod memory {
                         result.next_address = Some(at);
                         return Ok(result);
                     }
-                    let size = (limit - at).min(65536 + 1020);
-                    let mut bytes = vec![0u8; size];
+                    let size = (limit - at).min(chunk_stride + chunk_overlap);
+                    bytes.resize(size, 0);
                     let mut read = 0u64;
                     // SAFETY: Remote addresses are never dereferenced in Rust; output points to `size` allocated bytes.
                     let status = unsafe {
@@ -317,8 +323,7 @@ mod memory {
                         0
                     };
                     result.bytes_read += read;
-                    bytes.truncate(read);
-                    let (tables, step) = find_tables_for_kind(&bytes, at, kind);
+                    let (tables, step) = find_tables_for_kind(&bytes[..read], at, kind);
                     for (offset, state) in tables {
                         if seen.insert(state) {
                             result.states.push(state);
@@ -329,12 +334,12 @@ mod memory {
                             }
                         }
                     }
-                    let advance = if read >= 1024 {
-                        (read - 1020).min(65536)
+                    let advance = if read >= min_table_bytes {
+                        (read - chunk_overlap).min(chunk_stride)
                     } else if read > 0 {
                         read
                     } else {
-                        65536
+                        chunk_stride
                     };
                     at = at.saturating_add(advance);
                 }
@@ -375,8 +380,8 @@ mod memory {
             usize::MAX,
             cancel,
             max_tables,
-            1024 * 1024 * 1024,
-            Duration::from_secs(5),
+            4 * 1024 * 1024 * 1024,
+            Duration::from_secs(10),
             Rc4TableKind::Byte256,
         )
     }
