@@ -797,7 +797,7 @@ impl Shared {
         packet: Packet,
         injected: bool,
         revision: String,
-        compatibility: Option<crate::classic_js_room::UsersCompatibility>,
+        mut compatibility: Option<crate::classic_js_room::UsersCompatibility>,
     ) -> io::Result<Option<Packet>> {
         let state = self.clone();
         tokio::task::spawn_blocking(move || {
@@ -828,15 +828,23 @@ impl Shared {
                     .map_err(|_| io::Error::other("Nitro rule lock poisoned"))?
                     .apply(&mut message);
                 if let Some(host) = &state.options.extensions {
-                    host.intercept(&mut message)?;
+                    if let Some(saved) = compatibility.as_mut() {
+                        host.intercept_with(&mut message, |info, packet| {
+                            saved
+                                .prepare_for_extension(info, packet)
+                                .map_err(io::Error::other)
+                        })?;
+                    } else {
+                        host.intercept(&mut message)?;
+                    }
                 }
             }
             if let Some(saved) = compatibility {
-                // Keep the logger/replay view in the real client wire format.
+                // Keep the client and logger/replay view in the real HTML5 wire format.
                 // A blocked packet is never sent, even if an extension truncated it.
-                if !message.blocked {
-                    message.packet = saved.restore(message.packet).map_err(io::Error::other)?;
-                }
+                message.packet = saved
+                    .finish(message.packet, message.blocked)
+                    .map_err(io::Error::other)?;
             }
             let output = if message.blocked {
                 None
@@ -1672,7 +1680,105 @@ impl Drop for WebProxy {
 #[cfg(test)]
 mod classic_room_tests {
     use super::*;
+    use crate::extension::{self, ExtensionInfo};
+    use crate::extension_host::HostEvent;
+    use crate::packet::{read_frame, write_frame};
+    use crate::parsers::entity::HEntity;
     use crate::rules::{Action, Rule};
+
+    fn test_state_and_peer(
+        classic: bool,
+        name: &str,
+        revision: &str,
+        metadata_revision: &str,
+        host: Option<Arc<ExtensionHost>>,
+    ) -> (Arc<Shared>, Peer, mpsc::Receiver<Event>) {
+        let mut options = WebOptions::new("127.0.0.1:0".parse().unwrap(), PathBuf::new());
+        options.classic_js_mode = classic;
+        options.extensions = host;
+        let (sender, receiver) = mpsc::sync_channel(32);
+        let state = Arc::new(Shared {
+            options,
+            hartico_key: Mutex::new(None),
+            city_keys: Mutex::new(None),
+            classic_js_packet_info: Mutex::new(None),
+            peers: Mutex::new(HashMap::new()),
+            active: Mutex::new(None),
+            rules: Mutex::new(Rules::default()),
+            pipeline: Mutex::new(()),
+            events: RelayEventSink::new(sender),
+            index: AtomicI32::new(0),
+            stop: AtomicBool::new(false),
+        });
+        let peer = Peer::new(
+            PeerKey {
+                client: "127.0.0.1:1234".parse().unwrap(),
+                uri: "ws://fixture".into(),
+            },
+            Modifier::Plain,
+        );
+        *peer.revision.lock().unwrap() = revision.into();
+        *peer.schedule_metadata.lock().unwrap() = Some(Arc::new(PacketInfoManager::new(
+            metadata_revision,
+            vec![crate::packet_info::PacketInfo {
+                header: 2659,
+                direction: Direction::ToClient,
+                name: Some(name.into()),
+                hash: None,
+                structure: None,
+                source: "fixture".into(),
+            }],
+        )));
+        (state, peer, receiver)
+    }
+
+    // Spawn a real TCP extension peer speaking the beta-29 wire protocol.
+    // `handle` runs on every intercepted Message, returning the manipulated Message.
+    fn spawn_peer(
+        host: &ExtensionHost,
+        events: &mpsc::Receiver<HostEvent>,
+        title: &str,
+        expected_packets: usize,
+        mut handle: impl FnMut(Message) -> Message + Send + 'static,
+    ) -> std::thread::JoinHandle<Vec<Packet>> {
+        let mut stream = std::net::TcpStream::connect(host.address).unwrap();
+        let timeout = std::time::Duration::from_secs(5);
+        stream.set_read_timeout(Some(timeout)).unwrap();
+        assert_eq!(read_frame(&mut stream).unwrap().header(), 2);
+        let info = ExtensionInfo {
+            title: title.into(),
+            author: "test".into(),
+            version: "1".into(),
+            description: String::new(),
+            on_click: false,
+            file: None,
+            cookie: String::new(),
+            can_leave: true,
+            can_delete: true,
+        };
+        write_frame(&mut stream, &extension::info_response(&info).unwrap()).unwrap();
+        let HostEvent::Pending { id, .. } = events.recv_timeout(timeout).unwrap() else {
+            panic!("expected pending extension");
+        };
+        host.approve(id).unwrap();
+        assert_eq!(read_frame(&mut stream).unwrap().header(), 7);
+        assert!(matches!(
+            events.recv_timeout(timeout),
+            Ok(HostEvent::Connected { .. })
+        ));
+        std::thread::spawn(move || {
+            let mut observed = Vec::with_capacity(expected_packets);
+            for _ in 0..expected_packets {
+                let mut frame = read_frame(&mut stream).unwrap();
+                assert_eq!(frame.header(), 3);
+                let message = Message::parse(&frame.read_long_string().unwrap()).unwrap();
+                observed.push(message.packet.clone());
+                let updated = handle(message);
+                write_frame(&mut stream, &extension::manipulated(&updated).unwrap()).unwrap();
+            }
+            observed
+        })
+    }
 
     #[test]
     fn classic_users_pipeline_preserves_wire_logs_and_extension_edits() {
@@ -1686,61 +1792,38 @@ mod classic_room_tests {
             (true, "Users", "older-build", Direction::ToClient),
             (true, "Users", revision, Direction::ToServer),
         ] {
-            let mut options = WebOptions::new("127.0.0.1:0".parse().unwrap(), PathBuf::new());
-            options.classic_js_mode = classic;
-            let (sender, receiver) = mpsc::sync_channel(16);
-            let state = Arc::new(Shared {
-                options,
-                hartico_key: Mutex::new(None),
-                city_keys: Mutex::new(None),
-                classic_js_packet_info: Mutex::new(None),
-                peers: Mutex::new(HashMap::new()),
-                active: Mutex::new(None),
-                rules: Mutex::new(Rules::default()),
-                pipeline: Mutex::new(()),
-                events: RelayEventSink::new(sender),
-                index: AtomicI32::new(0),
-                stop: AtomicBool::new(false),
-            });
-            let peer = Peer::new(
-                PeerKey {
-                    client: "127.0.0.1:1234".parse().unwrap(),
-                    uri: "ws://fixture".into(),
-                },
-                Modifier::Plain,
-            );
-            *peer.revision.lock().unwrap() = revision.into();
-            *peer.schedule_metadata.lock().unwrap() = Some(Arc::new(PacketInfoManager::new(
-                metadata_revision,
-                vec![crate::packet_info::PacketInfo {
-                    header: 2659,
-                    direction: Direction::ToClient,
-                    name: Some(name.into()),
-                    hash: None,
-                    structure: None,
-                    source: "fixture".into(),
-                }],
-            )));
+            let adapted = classic
+                && name == "Users"
+                && metadata_revision == revision
+                && direction == Direction::ToClient;
+            let (host, peers) = if adapted {
+                let (host, events) =
+                    ExtensionHost::start("127.0.0.1:0".parse().unwrap(), vec![]).unwrap();
+                let qx = spawn_peer(&host, &events, "QX Scripter", 2, |m| m);
+                let old = spawn_peer(&host, &events, "legacy", 2, |m| m);
+                (Some(host), Some((qx, old)))
+            } else {
+                (None, None)
+            };
+            let (state, peer, receiver) =
+                test_state_and_peer(classic, name, revision, metadata_revision, host);
             let output = runtime
                 .block_on(state.received_packet(&peer, direction, modern.clone()))
                 .unwrap()
                 .unwrap();
             assert_eq!(output.bytes(), modern.bytes());
+            assert!(!output.edited);
             let Event::Packet(logged) = receiver.try_recv().unwrap() else {
                 panic!("expected logged packet")
             };
-            let adapted = classic
-                && name == "Users"
-                && metadata_revision == revision
-                && direction == Direction::ToClient;
             assert_eq!(logged.packet.bytes(), modern.bytes());
-            if !adapted {
+            let Some((qx, old)) = peers else {
                 continue;
-            }
+            };
 
-            let mut edited = crate::parsers::entity::HEntity::parse(&mut legacy.clone()).unwrap();
+            let mut edited = HEntity::parse(&mut legacy.clone()).unwrap();
             edited[1].name = "renamed".into();
-            let replacement = crate::parsers::entity::HEntity::construct(&edited, 2659).unwrap();
+            let replacement = HEntity::construct(&edited, 2659).unwrap();
             state.rules.lock().unwrap().entries.push(Rule {
                 enabled: true,
                 direction,
@@ -1754,6 +1837,12 @@ mod classic_room_tests {
             let (normalized, _) =
                 crate::classic_js_room::UsersCompatibility::decode(&output).unwrap();
             assert_eq!(normalized.bytes(), replacement.bytes());
+            let native = qx.join().unwrap();
+            let compatible = old.join().unwrap();
+            assert_eq!(native[0].bytes(), modern.bytes());
+            assert_eq!(native[1].bytes(), output.bytes());
+            assert_eq!(compatible[0].bytes(), legacy.bytes());
+            assert_eq!(compatible[1].bytes(), replacement.bytes());
             let Event::Packet(logged) = receiver.try_recv().unwrap() else {
                 panic!("expected edited log")
             };
@@ -1768,7 +1857,299 @@ mod classic_room_tests {
                 panic!("expected blocked log")
             };
             assert!(logged.blocked);
+            // Even when blocked by a rule, logger retains the real HTML5 wire bytes.
+            assert_eq!(logged.packet.bytes(), modern.bytes());
         }
+    }
+
+    #[test]
+    fn classic_users_single_qx_and_single_legacy_extensions() {
+        let runtime = tokio::runtime::Runtime::new().unwrap();
+        let revision = "147_classic-js-fixture";
+        let (legacy, modern) = crate::classic_js_room::tests::fixture();
+
+        // 1. QX Scripter alone: receives native HTML5, unmodified bytes forwarded & logged.
+        {
+            let (host, events) =
+                ExtensionHost::start("127.0.0.1:0".parse().unwrap(), vec![]).unwrap();
+            let qx = spawn_peer(&host, &events, "QX Scripter", 1, |m| m);
+            let (state, peer, receiver) =
+                test_state_and_peer(true, "Users", revision, revision, Some(host));
+            let out = runtime
+                .block_on(state.received_packet(&peer, Direction::ToClient, modern.clone()))
+                .unwrap()
+                .unwrap();
+            assert_eq!(out.bytes(), modern.bytes());
+            assert!(!out.edited);
+            assert_eq!(qx.join().unwrap()[0].bytes(), modern.bytes());
+            let Event::Packet(logged) = receiver.try_recv().unwrap() else {
+                panic!("expected logged packet");
+            };
+            assert_eq!(logged.packet.bytes(), modern.bytes());
+        }
+
+        // 2. Legacy extension alone: receives legacy, client & logger receive native HTML5.
+        {
+            let (host, events) =
+                ExtensionHost::start("127.0.0.1:0".parse().unwrap(), vec![]).unwrap();
+            let old = spawn_peer(&host, &events, "G-Friends", 1, |m| m);
+            let (state, peer, receiver) =
+                test_state_and_peer(true, "Users", revision, revision, Some(host));
+            let out = runtime
+                .block_on(state.received_packet(&peer, Direction::ToClient, modern.clone()))
+                .unwrap()
+                .unwrap();
+            assert_eq!(out.bytes(), modern.bytes());
+            assert!(!out.edited);
+            assert_eq!(old.join().unwrap()[0].bytes(), legacy.bytes());
+            let Event::Packet(logged) = receiver.try_recv().unwrap() else {
+                panic!("expected logged packet");
+            };
+            assert_eq!(logged.packet.bytes(), modern.bytes());
+        }
+    }
+
+    #[test]
+    fn classic_users_legacy_then_qx_and_simultaneous_multi_extension_edits() {
+        let runtime = tokio::runtime::Runtime::new().unwrap();
+        let revision = "147_classic-js-fixture";
+        let (legacy, modern) = crate::classic_js_room::tests::fixture();
+
+        // 1. Legacy -> QX: legacy renames user 1 & removes pet; QX sees native
+        //    with renamed user 1 + original collectibles for user 1 & user 2,
+        //    then edits user 2's collectibles and forwards to client.
+        {
+            let (host, events) =
+                ExtensionHost::start("127.0.0.1:0".parse().unwrap(), vec![]).unwrap();
+            let legacy_peer = spawn_peer(&host, &events, "G-Python", 1, |mut m| {
+                let mut entities = HEntity::parse(&mut m.packet.clone()).unwrap();
+                entities[0].name = "legacy-renamed".into();
+                entities.retain(|e| e.id != 3); // remove pet
+                m.packet = HEntity::construct(&entities, m.packet.header()).unwrap();
+                m.packet.edited = true;
+                m
+            });
+            let qx_peer = spawn_peer(&host, &events, "QX Scripter", 1, |mut m| {
+                m.packet = crate::classic_js_room::tests::rewrite_native_collectibles(
+                    &m.packet,
+                    2,
+                    "qx-extra",
+                    "qx-outfit",
+                    &[(7, 8, 9), (10, 11, 12)],
+                    777,
+                );
+                m
+            });
+            let (state, peer, receiver) =
+                test_state_and_peer(true, "Users", revision, revision, Some(host));
+            let out = runtime
+                .block_on(state.received_packet(&peer, Direction::ToClient, modern.clone()))
+                .unwrap()
+                .unwrap();
+
+            assert_eq!(legacy_peer.join().unwrap()[0].bytes(), legacy.bytes());
+            let qx_seen = &qx_peer.join().unwrap()[0];
+            assert!(qx_seen.bytes().windows(7).any(|w| w == b"extra-2"));
+            let qx_entities = HEntity::parse(&mut qx_seen.clone()).unwrap();
+            assert_eq!(qx_entities.len(), 4);
+            assert_eq!(qx_entities[0].name, "legacy-renamed");
+
+            // Final output must retain BOTH legacy edit and QX collectible edit.
+            assert!(out.bytes().windows(8).any(|w| w == b"qx-extra"));
+            assert!(out.bytes().windows(9).any(|w| w == b"qx-outfit"));
+            let final_entities = HEntity::parse(&mut out.clone()).unwrap();
+            assert_eq!(
+                final_entities.iter().map(|e| e.id).collect::<Vec<_>>(),
+                [1, 2, 4, 5]
+            );
+            assert_eq!(final_entities[0].name, "legacy-renamed");
+            let Event::Packet(logged) = receiver.try_recv().unwrap() else {
+                panic!("expected logged packet");
+            };
+            assert_eq!(logged.packet.bytes(), out.bytes());
+        }
+
+        // 2. Simultaneous 4-peer chain: Legacy A -> QX A -> Legacy B -> QX B
+        //    Tests avatar edits, collectible edits, reordering, and insertion.
+        {
+            let (host, events) =
+                ExtensionHost::start("127.0.0.1:0".parse().unwrap(), vec![]).unwrap();
+            let legacy_a = spawn_peer(&host, &events, "LegacyA", 1, |mut m| {
+                let mut entities = HEntity::parse(&mut m.packet.clone()).unwrap();
+                entities[0].name = "from-legacy-a".into();
+                m.packet = HEntity::construct(&entities, m.packet.header()).unwrap();
+                m.packet.edited = true;
+                m
+            });
+            let qx_a = spawn_peer(&host, &events, "QX Scripter", 1, |mut m| {
+                m.packet = crate::classic_js_room::tests::rewrite_native_collectibles(
+                    &m.packet,
+                    1,
+                    "qx-a-extra",
+                    "qx-a-outfit",
+                    &[(11, 22, 33)],
+                    888,
+                );
+                m
+            });
+            let legacy_b = spawn_peer(&host, &events, "LegacyB", 1, |mut m| {
+                let mut entities = HEntity::parse(&mut m.packet.clone()).unwrap();
+                entities.swap(0, 1);
+                let mut added = entities[0].clone();
+                added.id = 500;
+                added.index = 510;
+                added.name = "inserted-by-legacy-b".into();
+                entities.push(added);
+                m.packet = HEntity::construct(&entities, m.packet.header()).unwrap();
+                m.packet.edited = true;
+                m
+            });
+            let qx_b = spawn_peer(&host, &events, "qx scripter", 1, |m| m);
+
+            let (state, peer, receiver) =
+                test_state_and_peer(true, "Users", revision, revision, Some(host));
+            let out = runtime
+                .block_on(state.received_packet(&peer, Direction::ToClient, modern.clone()))
+                .unwrap()
+                .unwrap();
+
+            assert_eq!(legacy_a.join().unwrap()[0].bytes(), legacy.bytes());
+            let qx_a_seen = qx_a.join().unwrap().remove(0);
+            assert!(crate::classic_js_room::UsersCompatibility::decode(&qx_a_seen).is_some());
+            let legacy_b_seen = legacy_b.join().unwrap().remove(0);
+            assert!(crate::classic_js_room::UsersCompatibility::decode(&legacy_b_seen).is_none());
+            let qx_b_seen = qx_b.join().unwrap().remove(0);
+            assert_eq!(qx_b_seen.bytes(), out.bytes());
+
+            // Verify all edits survived: LegacyA rename, QXA collectibles,
+            // LegacyB swap + inserted Habbo with empty HTML5 collectible tail.
+            assert!(out.bytes().windows(10).any(|w| w == b"qx-a-extra"));
+            assert!(out.bytes().windows(11).any(|w| w == b"qx-a-outfit"));
+            let final_entities = HEntity::parse(&mut out.clone()).unwrap();
+            assert_eq!(
+                final_entities.iter().map(|e| e.id).collect::<Vec<_>>(),
+                [2, 1, 3, 4, 5, 500]
+            );
+            assert_eq!(final_entities[1].name, "from-legacy-a");
+            assert_eq!(final_entities[5].name, "inserted-by-legacy-b");
+            let Event::Packet(logged) = receiver.try_recv().unwrap() else {
+                panic!("expected logged packet");
+            };
+            assert_eq!(logged.packet.bytes(), out.bytes());
+        }
+    }
+
+    #[test]
+    fn classic_users_blocking_by_qx_and_legacy_extensions() {
+        let runtime = tokio::runtime::Runtime::new().unwrap();
+        let revision = "147_classic-js-fixture";
+        let (_, modern) = crate::classic_js_room::tests::fixture();
+
+        // 1. Blocked by QX Scripter: subsequent legacy extension must NOT receive it.
+        {
+            let (host, events) =
+                ExtensionHost::start("127.0.0.1:0".parse().unwrap(), vec![]).unwrap();
+            let qx = spawn_peer(&host, &events, "QX Scripter", 1, |mut m| {
+                m.blocked = true;
+                m
+            });
+            let _legacy = spawn_peer(&host, &events, "LegacyNeverCalled", 0, |m| m);
+            let (state, peer, receiver) =
+                test_state_and_peer(true, "Users", revision, revision, Some(host));
+            let out = runtime
+                .block_on(state.received_packet(&peer, Direction::ToClient, modern.clone()))
+                .unwrap();
+            assert!(out.is_none());
+            assert_eq!(qx.join().unwrap()[0].bytes(), modern.bytes());
+            let Event::Packet(logged) = receiver.try_recv().unwrap() else {
+                panic!("expected blocked log");
+            };
+            assert!(logged.blocked);
+            assert_eq!(logged.packet.bytes(), modern.bytes());
+        }
+
+        // 2. Blocked by legacy extension (even if truncated): QX must NOT receive it,
+        //    and pipeline succeeds without crashing.
+        {
+            let (host, events) =
+                ExtensionHost::start("127.0.0.1:0".parse().unwrap(), vec![]).unwrap();
+            let legacy = spawn_peer(&host, &events, "LegacyBlocker", 1, |mut m| {
+                m.blocked = true;
+                m.packet = Packet::new(m.packet.header());
+                m
+            });
+            let _qx = spawn_peer(&host, &events, "QX Scripter", 0, |m| m);
+            let (state, peer, receiver) =
+                test_state_and_peer(true, "Users", revision, revision, Some(host));
+            let out = runtime
+                .block_on(state.received_packet(&peer, Direction::ToClient, modern.clone()))
+                .unwrap();
+            assert!(out.is_none());
+            assert_eq!(legacy.join().unwrap().len(), 1);
+            let Event::Packet(logged) = receiver.try_recv().unwrap() else {
+                panic!("expected blocked log");
+            };
+            assert!(logged.blocked);
+        }
+    }
+
+    #[test]
+    fn classic_users_malformed_packets_pass_through_unchanged() {
+        let runtime = tokio::runtime::Runtime::new().unwrap();
+        let revision = "147_classic-js-fixture";
+        let (_, modern) = crate::classic_js_room::tests::fixture();
+        let mut truncated = Packet::new(2659);
+        truncated.append(&modern.bytes()[6..40]).unwrap();
+        let truncated = Packet::from_bytes(truncated.bytes().to_vec()).unwrap();
+
+        let (host, events) = ExtensionHost::start("127.0.0.1:0".parse().unwrap(), vec![]).unwrap();
+        let qx = spawn_peer(&host, &events, "QX Scripter", 1, |m| m);
+        let old = spawn_peer(&host, &events, "LegacyExt", 1, |m| m);
+        let (state, peer, receiver) =
+            test_state_and_peer(true, "Users", revision, revision, Some(host));
+
+        let out = runtime
+            .block_on(state.received_packet(&peer, Direction::ToClient, truncated.clone()))
+            .unwrap()
+            .unwrap();
+        assert_eq!(out.bytes(), truncated.bytes());
+        assert_eq!(qx.join().unwrap()[0].bytes(), truncated.bytes());
+        assert_eq!(old.join().unwrap()[0].bytes(), truncated.bytes());
+        let Event::Packet(logged) = receiver.try_recv().unwrap() else {
+            panic!("expected logged packet");
+        };
+        assert_eq!(logged.packet.bytes(), truncated.bytes());
+    }
+
+    #[test]
+    fn classic_users_127_avatars_room_with_qx_and_legacy_extensions() {
+        let runtime = tokio::runtime::Runtime::new().unwrap();
+        let revision = "147_classic-js-fixture";
+        let (legacy, modern) = crate::classic_js_room::tests::crowded_room_fixture(127);
+
+        let (host, events) = ExtensionHost::start("127.0.0.1:0".parse().unwrap(), vec![]).unwrap();
+        let qx = spawn_peer(&host, &events, "QX Scripter", 1, |m| m);
+        let old = spawn_peer(&host, &events, "G-Friends", 1, |m| m);
+        let (state, peer, receiver) =
+            test_state_and_peer(true, "Users", revision, revision, Some(host));
+
+        let out = runtime
+            .block_on(state.received_packet(&peer, Direction::ToClient, modern.clone()))
+            .unwrap()
+            .unwrap();
+
+        assert_eq!(out.bytes(), modern.bytes());
+        assert!(!out.edited);
+        let qx_packet = qx.join().unwrap().remove(0);
+        let old_packet = old.join().unwrap().remove(0);
+        assert_eq!(qx_packet.bytes(), modern.bytes());
+        assert_eq!(old_packet.bytes(), legacy.bytes());
+        assert_eq!(HEntity::parse(&mut qx_packet.clone()).unwrap().len(), 127);
+        assert_eq!(HEntity::parse(&mut old_packet.clone()).unwrap().len(), 127);
+        let Event::Packet(logged) = receiver.try_recv().unwrap() else {
+            panic!("expected logged packet");
+        };
+        assert_eq!(logged.packet.bytes(), modern.bytes());
     }
 }
 

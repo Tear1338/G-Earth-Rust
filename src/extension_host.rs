@@ -401,6 +401,15 @@ impl ExtensionHost {
         }
     }
     pub fn intercept(&self, message: &mut Message) -> io::Result<()> {
+        self.intercept_with(message, |_, _| Ok(()))
+    }
+
+    /// Prepare the current packet for each peer after the preceding peer's edits.
+    pub(crate) fn intercept_with(
+        &self,
+        message: &mut Message,
+        mut prepare: impl FnMut(&ExtensionInfo, &mut Packet) -> io::Result<()>,
+    ) -> io::Result<()> {
         let peers: Vec<_> = self
             .shared
             .peers
@@ -415,6 +424,7 @@ impl ExtensionHost {
             if self.shared.stop.load(Ordering::Acquire) || message.blocked {
                 break;
             }
+            prepare(&peer.info, &mut message.packet)?;
             let response = peer
                 .responses
                 .lock()

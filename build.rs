@@ -43,16 +43,18 @@ fn main() {
             _ => panic!("unsupported Windows GNU target: {target}"),
         };
         let mut cmd = Command::new(compiler);
+        // windres passes -I to its preprocessor without quoting spaces.
+        cmd.current_dir(&manifest);
         if is_release {
             cmd.arg("-I")
-                .arg(manifest.join("resources"))
+                .arg("resources")
                 .arg("-i")
-                .arg(manifest.join("resources/gearth_admin.rc"));
+                .arg("resources/gearth_admin.rc");
         } else {
             cmd.arg("-J")
                 .arg("res")
                 .arg("-i")
-                .arg(manifest.join("resources/gearth_icon.res"));
+                .arg("resources/gearth_icon.res");
         }
         let status = cmd
             .arg("-O")

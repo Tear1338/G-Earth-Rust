@@ -1,5 +1,11 @@
 # Changelog
 
+## v1.1.32 — Classic HTML5 `Users` per-extension format (QX Scripter compatibility)
+
+- Deliver the full native Classic HTML5 `Users` packet (with collectible fields and trailing integer) to extensions that natively parse HTML5 records (starting with `QX Scripter`), while continuing to provide the Flash/beta-29 legacy layout to legacy Java, G-Python, and other beta-29 extensions.
+- Support simultaneous mixed chains of native and legacy extensions in any registration order, preserving avatar edits, collectible edits, additions, removals, and reordering across peers while keeping unmodified packets byte-for-byte identical for Habbo and keeping wire logs/replay in native HTML5 format.
+- Fix Windows GNU `windres` resource compilation in `build.rs` when the repository path contains spaces.
+
 ## Unreleased — macOS socket coverage
 
 - Report native IPv4, IPv6 and mapped-socket owner fixture coverage in CI.

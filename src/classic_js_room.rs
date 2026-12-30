@@ -1,14 +1,43 @@
-//! Adapt extended Classic HTML5 Users records to the Flash extension API.
+//! Adapt extended Classic HTML5 Users records per extension.
 //!
-//! The 121 client reads two strings and a list of collectible integer triples
-//! after the moderator flag, followed by badgesRank and another integer. Older
-//! clients/API parsers read only badgesRank there, losing alignment after the
-//! first Habbo. Keep the extra bytes out of the extension view, then restore
-//! them before forwarding to the client (including after extension edits).
+//! The 121+ Classic HTML5 client reads two strings and a list of collectible
+//! integer triples after the moderator flag, followed by badgesRank and another
+//! integer. Legacy Flash/beta-29 extension parsers read only badgesRank there,
+//! losing alignment after the first Habbo, while native HTML5 extensions such as
+//! QX Scripter expect the full Classic HTML5 wire format. Keep the extra bytes
+//! out of legacy extension views and restore them for native extensions, the
+//! client, and wire logs, preserving edits across mixed extension chains.
 
+use crate::extension::ExtensionInfo;
 use crate::packet::{error, Packet, Result};
 use std::collections::HashMap;
 use std::ops::Range;
+
+/// Room `Users` wire format expected by a connected extension on Classic HTML5.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum UsersWireFormat {
+    /// Beta-29 / Flash-compatible Habbo record layout (collectible fields omitted).
+    Legacy,
+    /// Full native Classic HTML5 record layout (collectible fields preserved).
+    NativeHtml5,
+}
+
+/// Registered extension titles known to parse native Classic HTML5 `Users`
+/// packets (collectible fields after `moderator` plus the trailing integer).
+const NATIVE_HTML5_USERS_EXTENSIONS: &[&str] = &["QX Scripter"];
+
+/// Resolve the Classic HTML5 `Users` wire format expected by an extension.
+pub(crate) fn users_format_for_extension(info: &ExtensionInfo) -> UsersWireFormat {
+    let title = info.title.trim();
+    if NATIVE_HTML5_USERS_EXTENSIONS
+        .iter()
+        .any(|known| title.eq_ignore_ascii_case(known))
+    {
+        UsersWireFormat::NativeHtml5
+    } else {
+        UsersWireFormat::Legacy
+    }
+}
 
 struct EntitySpan {
     key: (i32, i32),
@@ -107,10 +136,49 @@ fn users_spans(source: &Packet, extended: bool) -> Result<Vec<EntitySpan>> {
     Ok(entities)
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum CurrentView {
+    Legacy,
+    Native,
+}
+
+type HabboExtras = HashMap<(i32, i32), (Vec<u8>, Vec<u8>)>;
+
+fn extract_legacy_and_extras(packet: &Packet) -> Option<(Packet, HabboExtras)> {
+    let spans = users_spans(packet, true).ok()?;
+    let mut legacy = Packet::new(packet.header());
+    legacy.put_i32(spans.len() as i32).ok()?;
+    let mut extras = HashMap::new();
+    for span in spans {
+        if let Some((prefix, suffix)) = span.habbo {
+            legacy
+                .append(&packet.bytes()[span.bytes.start..prefix.start])
+                .ok()?;
+            legacy
+                .append(&packet.bytes()[prefix.end..suffix.start])
+                .ok()?;
+            let extra = (
+                packet.bytes()[prefix].to_vec(),
+                packet.bytes()[suffix].to_vec(),
+            );
+            if extras.insert(span.key, extra).is_some() {
+                return None;
+            }
+        } else {
+            legacy.append(&packet.bytes()[span.bytes]).ok()?;
+        }
+    }
+    legacy.edited = packet.edited;
+    legacy.reset();
+    Some((legacy, extras))
+}
+
 pub(crate) struct UsersCompatibility {
-    original: Packet,
-    legacy: Packet,
-    extras: HashMap<(i32, i32), (Vec<u8>, Vec<u8>)>,
+    header: u16,
+    native_snapshot: Packet,
+    legacy_snapshot: Packet,
+    extras: HabboExtras,
+    view: CurrentView,
 }
 
 impl UsersCompatibility {
@@ -120,52 +188,90 @@ impl UsersCompatibility {
         if users_spans(packet, false).is_ok() {
             return None;
         }
-        let spans = users_spans(packet, true).ok()?;
-        let mut legacy = Packet::new(packet.header());
-        legacy.put_i32(spans.len() as i32).ok()?;
-        let mut extras = HashMap::new();
-        for span in spans {
-            if let Some((prefix, suffix)) = span.habbo {
-                legacy
-                    .append(&packet.bytes()[span.bytes.start..prefix.start])
-                    .ok()?;
-                legacy
-                    .append(&packet.bytes()[prefix.end..suffix.start])
-                    .ok()?;
-                let extra = (
-                    packet.bytes()[prefix].to_vec(),
-                    packet.bytes()[suffix].to_vec(),
-                );
-                if extras.insert(span.key, extra).is_some() {
-                    return None;
-                }
-            } else {
-                legacy.append(&packet.bytes()[span.bytes]).ok()?;
-            }
-        }
-        legacy.edited = packet.edited;
+        let (legacy, extras) = extract_legacy_and_extras(packet)?;
         let saved = Self {
-            original: packet.clone(),
-            legacy: legacy.clone(),
+            header: packet.header(),
+            native_snapshot: packet.clone(),
+            legacy_snapshot: legacy.clone(),
             extras,
+            view: CurrentView::Legacy,
         };
         Some((legacy, saved))
     }
 
-    pub(crate) fn restore(self, packet: Packet) -> Result<Packet> {
-        if packet.bytes() == self.legacy.bytes() {
-            return Ok(self.original);
+    /// Adapt `packet` to the wire format expected by the next extension in
+    /// registration order, preserving edits from both legacy and native peers.
+    pub(crate) fn prepare_for_extension(
+        &mut self,
+        info: &ExtensionInfo,
+        packet: &mut Packet,
+    ) -> Result<()> {
+        if packet.header() != self.header {
+            return Ok(());
         }
-        if packet.header() != self.original.header() {
-            // An extension deliberately replaced Users with a different packet.
+        match (self.view, users_format_for_extension(info)) {
+            (CurrentView::Legacy, UsersWireFormat::NativeHtml5) => {
+                *packet = self.restore_packet(packet)?;
+                self.view = CurrentView::Native;
+            }
+            (CurrentView::Native, UsersWireFormat::Legacy) => {
+                if packet.bytes() == self.native_snapshot.bytes() {
+                    let edited = packet.edited || self.legacy_snapshot.edited;
+                    *packet = self.legacy_snapshot.clone();
+                    packet.edited = edited;
+                    packet.reset();
+                    self.view = CurrentView::Legacy;
+                } else if let Some((legacy, extras)) = extract_legacy_and_extras(packet) {
+                    self.native_snapshot = packet.clone();
+                    self.legacy_snapshot = legacy.clone();
+                    self.extras = extras;
+                    *packet = legacy;
+                    self.view = CurrentView::Legacy;
+                }
+            }
+            (CurrentView::Legacy, UsersWireFormat::Legacy)
+            | (CurrentView::Native, UsersWireFormat::NativeHtml5) => {
+                packet.reset();
+            }
+        }
+        Ok(())
+    }
+
+    /// Finalize the packet after all extensions have run, restoring the real
+    /// Classic HTML5 wire format for the client and logger/replay.
+    pub(crate) fn finish(self, packet: Packet, blocked: bool) -> Result<Packet> {
+        if self.view == CurrentView::Native {
             return Ok(packet);
         }
-        let spans = match users_spans(&packet, false) {
+        if blocked {
+            Ok(self.restore_packet(&packet).unwrap_or(packet))
+        } else {
+            self.restore_packet(&packet)
+        }
+    }
+
+    #[cfg(test)]
+    pub(crate) fn restore(self, packet: Packet) -> Result<Packet> {
+        self.restore_packet(&packet)
+    }
+
+    fn restore_packet(&self, packet: &Packet) -> Result<Packet> {
+        if packet.bytes() == self.legacy_snapshot.bytes() {
+            let mut restored = self.native_snapshot.clone();
+            restored.edited = packet.edited || self.native_snapshot.edited;
+            restored.reset();
+            return Ok(restored);
+        }
+        if packet.header() != self.header {
+            // An extension deliberately replaced Users with a different packet.
+            return Ok(packet.clone());
+        }
+        let spans = match users_spans(packet, false) {
             Ok(spans) => spans,
             Err(error) => {
                 // Rules or newer extensions may provide a full wire packet.
-                return if users_spans(&packet, true).is_ok() {
-                    Ok(packet)
+                return if users_spans(packet, true).is_ok() {
+                    Ok(packet.clone())
                 } else {
                     Err(error)
                 };
@@ -189,6 +295,8 @@ impl UsersCompatibility {
                 restored.append(&packet.bytes()[span.bytes])?;
             }
         }
+        restored.edited = packet.edited || restored.bytes() != self.native_snapshot.bytes();
+        restored.reset();
         Ok(restored)
     }
 }
@@ -197,6 +305,20 @@ impl UsersCompatibility {
 pub(crate) mod tests {
     use super::*;
     use crate::parsers::entity::{HEntity, HEntityDetails};
+
+    fn test_extension_info(title: &str) -> ExtensionInfo {
+        ExtensionInfo {
+            title: title.into(),
+            author: "test".into(),
+            version: "1.0".into(),
+            description: String::new(),
+            on_click: false,
+            file: None,
+            cookie: String::new(),
+            can_leave: true,
+            can_delete: true,
+        }
+    }
 
     fn entity(id: i32, kind: i32) -> Packet {
         let mut p = Packet::new(0);
@@ -273,6 +395,39 @@ pub(crate) mod tests {
         p
     }
 
+    fn append_modern_habbo(
+        modern: &mut Packet,
+        record: &Packet,
+        extra_str: &str,
+        outfit: &str,
+        collectibles: &[(i32, i32, i32)],
+        extra_int: i32,
+    ) {
+        let rank = record.bytes().len() - 4;
+        modern.append(&record.bytes()[6..rank]).unwrap();
+        modern
+            .put_string(extra_str)
+            .unwrap()
+            .put_string(outfit)
+            .unwrap()
+            .put_i32(collectibles.len() as i32)
+            .unwrap();
+        for &(a, b, c) in collectibles {
+            modern
+                .put_i32(a)
+                .unwrap()
+                .put_i32(b)
+                .unwrap()
+                .put_i32(c)
+                .unwrap();
+        }
+        modern
+            .append(&record.bytes()[rank..])
+            .unwrap()
+            .put_i32(extra_int)
+            .unwrap();
+    }
+
     // Field order independently transcribed from the official 121 Classic JS
     // Users parser: moderator, string, collectibles(string/count/int triples),
     // badgesRank, int. Mix Habbos with all other entity types in one packet.
@@ -285,34 +440,256 @@ pub(crate) mod tests {
             let record = entity(id, kind);
             legacy.append(&record.bytes()[6..]).unwrap();
             if kind == 1 {
-                let rank = record.bytes().len() - 4;
-                modern.append(&record.bytes()[6..rank]).unwrap();
-                modern
-                    .put_string(&format!("extra-{id}"))
-                    .unwrap()
-                    .put_string("collectible-figure")
-                    .unwrap()
-                    .put_i32(id - 1)
-                    .unwrap();
-                if id == 2 {
-                    modern
-                        .put_i32(101)
-                        .unwrap()
-                        .put_i32(202)
-                        .unwrap()
-                        .put_i32(303)
-                        .unwrap();
-                }
-                modern
-                    .append(&record.bytes()[rank..])
-                    .unwrap()
-                    .put_i32(400 + id)
-                    .unwrap();
+                let triples: &[(i32, i32, i32)] = if id == 2 { &[(101, 202, 303)] } else { &[] };
+                append_modern_habbo(
+                    &mut modern,
+                    &record,
+                    &format!("extra-{id}"),
+                    "collectible-figure",
+                    triples,
+                    400 + id,
+                );
             } else {
                 modern.append(&record.bytes()[6..]).unwrap();
             }
         }
+        let legacy = Packet::from_bytes(legacy.bytes().to_vec()).unwrap();
+        let modern = Packet::from_bytes(modern.bytes().to_vec()).unwrap();
         (legacy, modern)
+    }
+
+    /// Build a crowded room `Users` fixture (e.g. 127+ entities) mixing Habbos
+    /// with varying collectible counts alongside pets, old bots and bots.
+    pub(crate) fn crowded_room_fixture(total: usize) -> (Packet, Packet) {
+        let mut legacy = Packet::new(2659);
+        let mut modern = Packet::new(2659);
+        legacy.put_i32(total as i32).unwrap();
+        modern.put_i32(total as i32).unwrap();
+        for i in 0..total {
+            let id = (i + 1) as i32;
+            let kind = match i % 16 {
+                13 => 2, // pet
+                14 => 3, // old bot
+                15 => 4, // bot with skills
+                _ => 1,  // habbo
+            };
+            let record = entity(id, kind);
+            legacy.append(&record.bytes()[6..]).unwrap();
+            if kind == 1 {
+                let mut triples = Vec::new();
+                for t in 0..(i % 4) {
+                    let base = id * 100 + t as i32;
+                    triples.push((base, base + 1, base + 2));
+                }
+                append_modern_habbo(
+                    &mut modern,
+                    &record,
+                    &format!("ext-{id}"),
+                    if i % 3 == 0 { "nft-outfit" } else { "" },
+                    &triples,
+                    1000 + id,
+                );
+            } else {
+                modern.append(&record.bytes()[6..]).unwrap();
+            }
+        }
+        let legacy = Packet::from_bytes(legacy.bytes().to_vec()).unwrap();
+        let modern = Packet::from_bytes(modern.bytes().to_vec()).unwrap();
+        (legacy, modern)
+    }
+
+    /// Replace collectible fields for a single Habbo inside a native HTML5
+    /// `Users` packet, simulating a native HTML5 extension edit.
+    pub(crate) fn rewrite_native_collectibles(
+        source: &Packet,
+        target_id: i32,
+        extra_str: &str,
+        outfit: &str,
+        collectibles: &[(i32, i32, i32)],
+        extra_int: i32,
+    ) -> Packet {
+        let spans = users_spans(source, true).unwrap();
+        let mut out = Packet::new(source.header());
+        out.put_i32(spans.len() as i32).unwrap();
+        for span in spans {
+            if span.key.0 == target_id {
+                let (prefix, suffix) = span.habbo.expect("target must be a Habbo");
+                out.append(&source.bytes()[span.bytes.start..prefix.start])
+                    .unwrap();
+                out.put_string(extra_str)
+                    .unwrap()
+                    .put_string(outfit)
+                    .unwrap()
+                    .put_i32(collectibles.len() as i32)
+                    .unwrap();
+                for &(a, b, c) in collectibles {
+                    out.put_i32(a)
+                        .unwrap()
+                        .put_i32(b)
+                        .unwrap()
+                        .put_i32(c)
+                        .unwrap();
+                }
+                out.append(&source.bytes()[prefix.end..suffix.start])
+                    .unwrap()
+                    .put_i32(extra_int)
+                    .unwrap();
+            } else {
+                out.append(&source.bytes()[span.bytes]).unwrap();
+            }
+        }
+        out.edited = true;
+        out.reset();
+        out
+    }
+
+    #[test]
+    fn extension_format_resolution_matches_qx_case_insensitively() {
+        for native in [
+            "QX Scripter",
+            "qx scripter",
+            "  QX Scripter  ",
+            "Qx ScRiPtEr",
+        ] {
+            assert_eq!(
+                users_format_for_extension(&test_extension_info(native)),
+                UsersWireFormat::NativeHtml5,
+                "expected native format for {native:?}"
+            );
+        }
+        for legacy in [
+            "QX Scripter helper",
+            "QX",
+            "G-Friends",
+            "G-Python",
+            "PacketLogger",
+            "",
+        ] {
+            assert_eq!(
+                users_format_for_extension(&test_extension_info(legacy)),
+                UsersWireFormat::Legacy,
+                "expected legacy format for {legacy:?}"
+            );
+        }
+    }
+
+    #[test]
+    fn qx_and_legacy_peers_share_edits_in_both_directions() {
+        let (legacy, modern) = fixture();
+        let (mut current, mut compat) = UsersCompatibility::decode(&modern).unwrap();
+        let qx = test_extension_info("QX Scripter");
+        let helper = test_extension_info("QX Scripter helper");
+        let gpython = test_extension_info("G-Python");
+
+        compat.prepare_for_extension(&helper, &mut current).unwrap();
+        assert_eq!(current.bytes(), legacy.bytes());
+        assert!(!current.edited);
+
+        compat.prepare_for_extension(&qx, &mut current).unwrap();
+        assert_eq!(current.bytes(), modern.bytes());
+        assert!(!current.edited);
+
+        // Native collectible edit (changing strings, collectible triples & tail int).
+        current = rewrite_native_collectibles(
+            &current,
+            2,
+            "Extra-2-updated",
+            "rare-outfit",
+            &[(101, 202, 303), (404, 505, 606)],
+            9999,
+        );
+        let after_qx = current.clone();
+
+        compat
+            .prepare_for_extension(&gpython, &mut current)
+            .unwrap();
+        assert_eq!(current.bytes(), legacy.bytes());
+        assert!(current.edited);
+
+        // A later legacy edit must reach QX without losing the native collectible edit.
+        let mut users = HEntity::parse(&mut current).unwrap();
+        users[0].name = "renamed".into();
+        current = HEntity::construct(&users, modern.header()).unwrap();
+        current.edited = true;
+
+        compat.prepare_for_extension(&qx, &mut current).unwrap();
+        assert!(current.bytes().windows(15).any(|w| w == b"Extra-2-updated"));
+        assert!(current.bytes().windows(11).any(|w| w == b"rare-outfit"));
+        assert_eq!(
+            HEntity::parse(&mut current.clone()).unwrap()[0].name,
+            "renamed"
+        );
+        let expected = current.clone();
+        assert_ne!(expected.bytes(), after_qx.bytes());
+
+        // Switching back to legacy and finishing must preserve both edits.
+        compat
+            .prepare_for_extension(&gpython, &mut current)
+            .unwrap();
+        let finished = compat.finish(current, false).unwrap();
+        assert_eq!(finished.bytes(), expected.bytes());
+        assert!(finished.edited);
+    }
+
+    #[test]
+    fn native_removal_of_all_habbos_then_legacy_insertion_restores_html5_fields() {
+        let (_, modern) = fixture();
+        let (mut current, mut compat) = UsersCompatibility::decode(&modern).unwrap();
+        let qx = test_extension_info("QX Scripter");
+        let legacy_ext = test_extension_info("LegacyExt");
+
+        // QX strips all Habbos, leaving only the pet (index 2 in fixture).
+        compat.prepare_for_extension(&qx, &mut current).unwrap();
+        let spans = users_spans(&current, true).unwrap();
+        let pet_span = spans.iter().find(|s| s.key.0 == 3).unwrap();
+        let mut only_pet = Packet::new(modern.header());
+        only_pet
+            .put_i32(1)
+            .unwrap()
+            .append(&current.bytes()[pet_span.bytes.clone()])
+            .unwrap();
+        only_pet.edited = true;
+        current = only_pet;
+
+        // Legacy extension sees the pet-only list and inserts a new legacy Habbo.
+        compat
+            .prepare_for_extension(&legacy_ext, &mut current)
+            .unwrap();
+        let mut entities = HEntity::parse(&mut current).unwrap();
+        assert_eq!(entities.len(), 1);
+        let mut added_habbo = HEntity::parse(&mut fixture().0).unwrap().remove(0);
+        added_habbo.id = 777;
+        added_habbo.index = 787;
+        entities.push(added_habbo);
+        current = HEntity::construct(&entities, modern.header()).unwrap();
+        current.edited = true;
+
+        // Finalizing for Habbo Classic HTML5 must append empty collectible fields
+        // to the newly inserted Habbo so the wire packet is valid extended HTML5.
+        let finished = compat.finish(current, false).unwrap();
+        assert!(users_spans(&finished, false).is_err());
+        let final_spans = users_spans(&finished, true).unwrap();
+        assert_eq!(final_spans.len(), 2);
+        let (prefix, suffix) = final_spans[1].habbo.as_ref().unwrap();
+        assert_eq!(&finished.bytes()[prefix.clone()], &[0; 8]);
+        assert_eq!(&finished.bytes()[suffix.clone()], &[0; 4]);
+    }
+
+    #[test]
+    fn crowded_room_127_avatars_roundtrip_preserves_every_entity() {
+        let (legacy, modern) = crowded_room_fixture(127);
+        let (translated, compat) = UsersCompatibility::decode(&modern).unwrap();
+        assert_eq!(translated.bytes(), legacy.bytes());
+        assert!(!translated.edited);
+
+        let legacy_users = HEntity::parse(&mut translated.clone()).unwrap();
+        assert_eq!(legacy_users.len(), 127);
+        let native_users = HEntity::parse(&mut modern.clone()).unwrap();
+        assert_eq!(native_users, legacy_users);
+
+        let restored = compat.finish(translated, false).unwrap();
+        assert_eq!(restored.bytes(), modern.bytes());
+        assert!(!restored.edited);
     }
 
     #[test]
