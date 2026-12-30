@@ -271,7 +271,7 @@ fn memory_ranges(maps: &str) -> Vec<(usize, usize)> {
         .collect()
 }
 
-#[cfg_attr(not(target_os = "linux"), allow(dead_code))]
+#[cfg(test)]
 fn scan_memory(
     file: &mut File,
     ranges: &[(usize, usize)],
